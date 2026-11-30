@@ -1,0 +1,149 @@
+
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+} from 'react-router-dom'
+
+import { AuthProvider, useAuth } from './context/AuthContext'
+import ProtectedRoute from './components/ProtectedRoute'
+
+import AdminLayout from './layouts/AdminLayout'
+
+import Login from './pages/Login'
+import Dashboard from './pages/Dashboard'
+
+import AdminDashboard from './pages/admin/AdminDashboard'
+import StaffManagement from './pages/admin/StaffManagement'
+import RolesPermissions from './pages/admin/RolesPermissions'
+import WorkshopSettings from './pages/admin/WorkshopSettings'
+import AuditLogs from './pages/admin/AuditLogs'
+
+
+function RoleDashboardRedirect() {
+  const { user, loading } = useAuth()
+
+  if (loading) {
+    return <div className="p-10 text-center">Loading...</div>
+  }
+
+  if (!user) {
+    return <Navigate to="/login" replace />
+  }
+
+  if (user.role === 'ADMIN') {
+    return <Navigate to="/admin" replace />
+  }
+
+  if (user.role === 'ADVISOR') {
+    return <Navigate to="/advisor" replace />
+  }
+
+  if (user.role === 'TECHNICIAN') {
+    return <Navigate to="/technician" replace />
+  }
+
+  return <Navigate to="/unauthorized" replace />
+}
+
+
+function App() {
+  return (
+    <BrowserRouter>
+      <AuthProvider>
+        <Routes>
+
+          <Route path="/login" element={<Login />} />
+
+          {/* Admin routes */}
+          <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
+            <Route element={<AdminLayout />}>
+
+              <Route
+                path="/admin"
+                element={<AdminDashboard />}
+              />
+
+              <Route
+                path="/admin/staff"
+                element={<StaffManagement />}
+              />
+
+              <Route
+                path="/admin/permissions"
+                element={<RolesPermissions />}
+              />
+
+              <Route
+                path="/admin/settings"
+                element={<WorkshopSettings />}
+              />
+
+              <Route
+                path="/admin/audit-logs"
+                element={<AuditLogs />}
+              />
+
+            </Route>
+          </Route>
+
+          {/* Advisor routes */}
+          <Route element={<ProtectedRoute allowedRoles={['ADVISOR']} />}>
+            <Route
+              path="/advisor"
+              element={
+                <Dashboard
+                  title="Advisor Dashboard"
+                  description="Manage customers, vehicles, worksheets and estimates."
+                />
+              }
+            />
+          </Route>
+
+          {/* Technician routes */}
+          <Route element={<ProtectedRoute allowedRoles={['TECHNICIAN']} />}>
+            <Route
+              path="/technician"
+              element={
+                <Dashboard
+                  title="Technician Dashboard"
+                  description="View assigned jobs and update technical work progress."
+                />
+              }
+            />
+          </Route>
+
+          {/* Unauthorized page */}
+          <Route
+            path="/unauthorized"
+            element={
+              <div className="p-10 text-center">
+                <h1 className="text-2xl font-bold">Access Denied</h1>
+                <p>You do not have permission to view this page.</p>
+              </div>
+            }
+          />
+
+          <Route
+            path="/dashboard"
+            element={<RoleDashboardRedirect />}
+          />
+
+          <Route
+            path="/"
+            element={<Navigate to="/dashboard" replace />}
+          />
+
+          <Route
+            path="*"
+            element={<Navigate to="/dashboard" replace />}
+          />
+
+        </Routes>
+      </AuthProvider>
+    </BrowserRouter>
+  )
+}
+
+export default App
