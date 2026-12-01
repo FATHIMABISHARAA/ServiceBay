@@ -7,6 +7,7 @@ import {
   Settings,
   ClipboardList,
   Wrench,
+  Tags,
 } from 'lucide-react'
 
 const menuItems = [
@@ -30,6 +31,11 @@ const menuItems = [
     label: 'Workshop Settings',
     icon: Settings,
     path: '/admin/settings',
+  },
+  {
+  label: 'Service Categories',
+  icon: Tags,
+  path: '/admin/service-categories',
   },
   {
     label: 'Audit Logs',

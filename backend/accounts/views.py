@@ -1,25 +1,22 @@
+
 from django.contrib.auth import get_user_model
-from rest_framework import generics
-from .serializers import StaffSerializer
-from .permissions import IsAdmin
-
-User = get_user_model()
-
-
-from django.shortcuts import render
-from django.views.decorators.csrf import csrf_protect
-# Create your views here.
-
 from django.contrib.auth import authenticate, login, logout
 from django.middleware.csrf import get_token
 
-from rest_framework import status
-from rest_framework.decorators import (
-    api_view,
-    permission_classes,
-)
+from django.views.decorators.csrf import csrf_protect
+
+from rest_framework import generics, status
+from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+
+from .serializers import StaffSerializer
+from .permissions import IsAdmin
+
+from workshop.audit import record_audit_log
+
+
+User = get_user_model()
 
 
 @api_view(["GET"])
@@ -32,6 +29,7 @@ def csrf_token(request):
         "message": "CSRF token generated.",
         "csrfToken": token,
     })
+
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
@@ -84,6 +82,13 @@ def login_view(request):
         )
 
     login(request, user)
+    record_audit_log(
+    actor=user,
+    action="LOGIN",
+    description=f"{user.username} logged in.",
+    target_type="User",
+    target_id=user.id,
+)
 
     return Response({
         "success": True,
@@ -101,6 +106,16 @@ def login_view(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def logout_view(request):
+
+    user = request.user
+
+    record_audit_log(
+        actor=user,
+        action="LOGOUT",
+        description=f"{user.username} logged out.",
+        target_type="User",
+        target_id=user.id,
+    )
 
     logout(request)
 
@@ -128,21 +143,46 @@ def current_user(request):
         },
     })
 
+
 class StaffListCreateView(generics.ListCreateAPIView):
     serializer_class = StaffSerializer
     permission_classes = [IsAdmin]
 
     def get_queryset(self):
         return User.objects.filter(
-            is_superuser=False
+            role__in=[
+                User.Role.ADVISOR,
+                User.Role.TECHNICIAN,
+            ],
+            is_superuser=False,
         ).order_by("id")
+
+    def perform_create(self, serializer):
+        staff = serializer.save()
+
+        record_audit_log(
+            actor=self.request.user,
+            action="STAFF_CREATED",
+            description=f"Created staff account: {staff.username}",
+            target_type="Staff",
+            target_id=staff.id,
+            metadata={
+                "username": staff.username,
+                "role": staff.role,
+            },
+        )
 
 
 class StaffDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = StaffSerializer
     permission_classes = [IsAdmin]
+
     queryset = User.objects.filter(
-        is_superuser=False
+        role__in=[
+            User.Role.ADVISOR,
+            User.Role.TECHNICIAN,
+        ],
+        is_superuser=False,
     )
 
     http_method_names = [
@@ -152,3 +192,35 @@ class StaffDetailView(generics.RetrieveUpdateAPIView):
         "head",
         "options",
     ]
+
+    def perform_update(self, serializer):
+        staff = self.get_object()
+        previous_active_status = staff.is_active
+
+        staff = serializer.save()
+
+        if previous_active_status and not staff.is_active:
+            action = "STAFF_DEACTIVATED"
+            description = f"Deactivated staff account: {staff.username}"
+
+        elif not previous_active_status and staff.is_active:
+            action = "STAFF_REACTIVATED"
+            description = f"Reactivated staff account: {staff.username}"
+
+        else:
+            action = "STAFF_UPDATED"
+            description = f"Updated staff account: {staff.username}"
+
+        record_audit_log(
+            actor=self.request.user,
+            action=action,
+            description=description,
+            target_type="Staff",
+            target_id=staff.id,
+            metadata={
+                "username": staff.username,
+                "role": staff.role,
+                "previous_active_status": previous_active_status,
+                "current_active_status": staff.is_active,
+            },
+        )

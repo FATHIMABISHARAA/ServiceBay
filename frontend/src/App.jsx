@@ -19,7 +19,7 @@ import StaffManagement from './pages/admin/StaffManagement'
 import RolesPermissions from './pages/admin/RolesPermissions'
 import WorkshopSettings from './pages/admin/WorkshopSettings'
 import AuditLogs from './pages/admin/AuditLogs'
-
+import ServiceCategories from './pages/admin/ServiceCategories'
 
 function RoleDashboardRedirect() {
   const { user, loading } = useAuth()
@@ -68,6 +68,10 @@ function App() {
               <Route
                 path="/admin/staff"
                 element={<StaffManagement />}
+              />
+              <Route
+                path="/admin/service-categories"
+                element={<ServiceCategories />}
               />
 
               <Route

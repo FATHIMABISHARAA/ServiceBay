@@ -1,6 +1,14 @@
 
 import { useEffect, useState } from 'react'
-import { Plus, RefreshCw, Search, Pencil, UserX, X } from 'lucide-react'
+import {
+  Plus,
+  RefreshCw,
+  Search,
+  Pencil,
+  UserX,
+  UserCheck,
+  X,
+} from 'lucide-react'
 import api from '../../api/axios'
 
 const emptyForm = {
@@ -45,7 +53,38 @@ export default function StaffManagement() {
   }
 
   useEffect(() => {
-    loadStaff()
+    let ignore = false
+
+    async function loadInitialStaff() {
+      try {
+        const response = await api.get('/auth/staff/')
+
+        const data = Array.isArray(response.data)
+          ? response.data
+          : response.data.results || []
+
+        if (!ignore) {
+          setStaff(data)
+        }
+      } catch (err) {
+        if (!ignore) {
+          setError(
+            err.response?.data?.detail ||
+            'Unable to load staff. Please check your connection and permissions.'
+          )
+        }
+      } finally {
+        if (!ignore) {
+          setLoading(false)
+        }
+      }
+    }
+
+    loadInitialStaff()
+
+    return () => {
+      ignore = true
+    }
   }, [])
 
   function openAddForm() {
@@ -149,7 +188,31 @@ export default function StaffManagement() {
       )
     }
   }
+  
+  async function reactivateStaff(person) {
+  const confirmed = window.confirm(
+    `Are you sure you want to reactivate ${person.username}?`
+  )
 
+  if (!confirmed) return
+
+  setError('')
+  setMessage('')
+
+  try {
+    await api.patch(`/auth/staff/${person.id}/`, {
+      is_active: true,
+    })
+
+    setMessage(`${person.username} has been reactivated.`)
+    await loadStaff()
+  } catch (err) {
+    setError(
+      err.response?.data?.detail ||
+      'Unable to reactivate this staff account.'
+    )
+  }
+}
   const filteredStaff = staff.filter((person) => {
     const text = `${person.username} ${person.first_name} ${person.last_name} ${person.email} ${person.role}`
       .toLowerCase()
@@ -278,7 +341,7 @@ export default function StaffManagement() {
                           <Pencil size={16} />
                         </button>
 
-                        {person.is_active && (
+                        {person.is_active ? (
                           <button
                             onClick={() => deactivateStaff(person)}
                             title="Deactivate staff"
@@ -286,7 +349,17 @@ export default function StaffManagement() {
                           >
                             <UserX size={16} />
                           </button>
+                        ) : (
+                          <button
+                            onClick={() => reactivateStaff(person)}
+                            title="Reactivate staff"
+                            className="rounded-lg border border-green-200 p-2 text-green-600 hover:bg-green-50"
+                          >
+                            <UserCheck size={16} />
+                          </button>
                         )}
+
+
                       </div>
                     </td>
                   </tr>
