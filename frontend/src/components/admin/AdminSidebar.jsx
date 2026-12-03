@@ -8,6 +8,9 @@ import {
   ClipboardList,
   Wrench,
   Tags,
+  Package,
+  CarFront,
+  MessageSquare,
 } from 'lucide-react'
 
 const menuItems = [
@@ -36,6 +39,31 @@ const menuItems = [
   label: 'Service Categories',
   icon: Tags,
   path: '/admin/service-categories',
+  },
+  {
+  label: 'Service Items',
+  icon: Wrench,
+  path: '/admin/service-items',
+  },
+  {
+  label: 'Parts',
+  icon: Package,
+  path: '/admin/parts',
+  },
+    {
+    label: 'Service Part Kits',
+    icon: Package,
+    path: '/admin/service-part-kits',
+  },
+  {
+  label: 'Vehicle Makes & Models',
+  icon: CarFront,
+  path: '/admin/vehicle-makes-models',
+  },
+  {
+  label: 'Complaint Management',
+  icon: MessageSquare,
+  path: '/admin/complaints',
   },
   {
     label: 'Audit Logs',

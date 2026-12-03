@@ -1,8 +1,17 @@
 
 from django.contrib import admin
 
-from .models import AuditLog, WorkshopSettings,Customer
-
+from .models import (
+    AuditLog,
+    WorkshopSettings,
+    Customer,
+    ComplaintCategory,
+    ComplaintItem,
+    ComplaintServiceMap,
+    ServicePartKit,
+    ServicePackage,
+    ServicePackageItem,
+)
 
 @admin.register(AuditLog)
 class AuditLogAdmin(admin.ModelAdmin):
@@ -71,3 +80,121 @@ class CustomerAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     ]
+
+@admin.register(ComplaintCategory)
+class ComplaintCategoryAdmin(admin.ModelAdmin):
+
+    list_display = [
+        "id",
+        "name",
+        "sort_order",
+        "is_active",
+    ]
+
+    search_fields = [
+        "name",
+    ]
+
+    list_filter = [
+        "is_active",
+    ]
+
+
+@admin.register(ComplaintItem)
+class ComplaintItemAdmin(admin.ModelAdmin):
+
+    list_display = [
+        "id",
+        "name",
+        "category",
+        "malayalam_name",
+        "is_active",
+    ]
+
+    search_fields = [
+        "name",
+        "malayalam_name",
+    ]
+
+    list_filter = [
+        "category",
+        "is_active",
+    ]
+
+
+@admin.register(ComplaintServiceMap)
+class ComplaintServiceMapAdmin(admin.ModelAdmin):
+
+    list_display = [
+        "id",
+        "complaint_item",
+        "service_item",
+        "mapping_type",
+        "is_active",
+    ]
+
+    search_fields = [
+        "complaint_item__name",
+        "service_item__name",
+    ]
+
+    list_filter = [
+        "mapping_type",
+        "is_active",
+    ]
+
+@admin.register(ServicePartKit)
+class ServicePartKitAdmin(admin.ModelAdmin):
+    list_display = (
+        "service_item",
+        "part",
+        "quantity",
+        "is_optional",
+        "is_active",
+        "is_deleted",
+    )
+
+    list_filter = (
+        "is_optional",
+        "is_active",
+        "is_deleted",
+    )
+
+    search_fields = (
+        "service_item__name",
+        "part__name",
+        "part__code",
+    )
+
+@admin.register(ServicePackage)
+class ServicePackageAdmin(admin.ModelAdmin):
+    list_display = (
+        "name",
+        "is_active",
+        "is_deleted",
+        "created_at",
+    )
+    list_filter = (
+        "is_active",
+        "is_deleted",
+    )
+    search_fields = ("name",)
+
+
+@admin.register(ServicePackageItem)
+class ServicePackageItemAdmin(admin.ModelAdmin):
+    list_display = (
+        "service_package",
+        "service_item",
+        "quantity",
+        "is_active",
+        "is_deleted",
+    )
+    list_filter = (
+        "is_active",
+        "is_deleted",
+    )
+    search_fields = (
+        "service_package__name",
+        "service_item__name",
+    )

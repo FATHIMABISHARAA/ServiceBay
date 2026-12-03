@@ -2,9 +2,39 @@
 from rest_framework import generics,permissions
 from rest_framework.permissions import IsAuthenticated
 from accounts.permissions import IsAdmin, IsAdminOrAdvisor
-from .models import WorkshopSettings, AuditLog, Customer,ServiceCategory,ServiceItem
+from .models import (
+    WorkshopSettings,
+    AuditLog,
+    Customer,
+    ServiceCategory,
+    ServiceItem,
+    Part,
+    VehicleMake,
+    VehicleModel,
+    ComplaintCategory,
+    ComplaintItem,
+    ComplaintServiceMap,
+    ServicePartKit,
+    ServicePackage,
+    ServicePackageItem,
 
-from .serializers import WorkshopSettingsSerializer,AuditLogSerializer,CustomerSerializer,ServiceCategorySerializer,ServiceItemSerializer
+)
+from .serializers import (
+    WorkshopSettingsSerializer,
+    AuditLogSerializer,
+    CustomerSerializer,
+    ServiceCategorySerializer,
+    ServiceItemSerializer,
+    PartSerializer,
+    VehicleMakeSerializer,
+    VehicleModelSerializer,
+    ComplaintCategorySerializer,
+    ComplaintItemSerializer,
+    ComplaintServiceMapSerializer,
+    ServicePartKitSerializer,
+    ServicePackageSerializer,
+    ServicePackageItemSerializer,
+)
 from .audit import record_audit_log
 from rest_framework.exceptions import ValidationError,PermissionDenied
 
@@ -131,11 +161,13 @@ class ServiceItemListCreateView(generics.ListCreateAPIView):
         ).order_by("sort_order", "name")
 
     def perform_create(self, serializer):
-        if not self.request.user.is_superuser and self.request.user.role != "ADMIN":
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
             raise PermissionDenied("Admin access required.")
 
         serializer.save(created_by=self.request.user)
-
 
 class ServiceItemDetailView(generics.RetrieveUpdateAPIView):
 
@@ -164,6 +196,648 @@ class ServiceItemDeleteView(generics.DestroyAPIView):
             raise PermissionDenied("Admin access required.")
 
         return ServiceItem.objects.filter(is_deleted=False)
+
+    def perform_destroy(self, instance):
+        instance.is_deleted = True
+        instance.is_active = False
+        instance.save(
+            update_fields=["is_deleted", "is_active", "updated_at"]
+        )
+
+class PartListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = PartSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return Part.objects.filter(
+            is_deleted=False
+        ).order_by("name")
+
+    def perform_create(self, serializer):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied("Admin access required.")
+
+        serializer.save(created_by=self.request.user)
+
+
+class PartDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = PartSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied("Admin access required.")
+
+        return Part.objects.filter(is_deleted=False)
+
+
+class PartDeleteView(generics.DestroyAPIView):
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied("Admin access required.")
+
+        return Part.objects.filter(is_deleted=False)
+
+    def perform_destroy(self, instance):
+        instance.is_deleted = True
+        instance.is_active = False
+
+        instance.save(
+            update_fields=[
+                "is_deleted",
+                "is_active",
+                "updated_at",
+            ]
+        )
+
+class VehicleMakeListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = VehicleMakeSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return VehicleMake.objects.filter(
+            is_deleted=False
+        ).order_by("name")
+
+    def perform_create(self, serializer):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied("Admin access required.")
+
+        serializer.save(created_by=self.request.user)
+
+
+class VehicleMakeDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = VehicleMakeSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return VehicleMake.objects.filter(is_deleted=False)
+
+
+class VehicleMakeDeleteView(generics.DestroyAPIView):
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return VehicleMake.objects.filter(is_deleted=False)
+
+    def perform_destroy(self, instance):
+        instance.is_deleted = True
+        instance.is_active = False
+
+        instance.save(
+            update_fields=[
+                "is_deleted",
+                "is_active",
+                "updated_at",
+            ]
+        )
+class VehicleModelListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = VehicleModelSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return VehicleModel.objects.filter(
+            is_deleted=False
+        ).select_related(
+            "make"
+        ).order_by("make__name", "name")
+
+    def perform_create(self, serializer):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied("Admin access required.")
+
+        serializer.save(created_by=self.request.user)
+
+
+class VehicleModelDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = VehicleModelSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return VehicleModel.objects.filter(
+            is_deleted=False
+        ).select_related("make")
+
+
+class VehicleModelDeleteView(generics.DestroyAPIView):
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return VehicleModel.objects.filter(is_deleted=False)
+
+    def perform_destroy(self, instance):
+        instance.is_deleted = True
+        instance.is_active = False
+
+        instance.save(
+            update_fields=[
+                "is_deleted",
+                "is_active",
+                "updated_at",
+            ]
+        )
+
+class ComplaintCategoryListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ComplaintCategorySerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return ComplaintCategory.objects.filter(
+            is_deleted=False
+        ).order_by("sort_order", "name")
+
+    def perform_create(self, serializer):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied("Admin access required.")
+
+        serializer.save(created_by=self.request.user)
+
+
+class ComplaintCategoryDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = ComplaintCategorySerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return ComplaintCategory.objects.filter(is_deleted=False)
+
+
+class ComplaintCategoryDeleteView(generics.DestroyAPIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return ComplaintCategory.objects.filter(is_deleted=False)
+
+    def perform_destroy(self, instance):
+        instance.is_deleted = True
+        instance.is_active = False
+
+        instance.save(
+            update_fields=[
+                "is_deleted",
+                "is_active",
+                "updated_at",
+            ]
+        )
+
+class ComplaintItemListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ComplaintItemSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return ComplaintItem.objects.filter(
+            is_deleted=False
+        ).select_related(
+            "category"
+        ).order_by("category__sort_order", "name")
+
+    def perform_create(self, serializer):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied("Admin access required.")
+
+        serializer.save(created_by=self.request.user)
+
+
+class ComplaintItemDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = ComplaintItemSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return ComplaintItem.objects.filter(
+            is_deleted=False
+        ).select_related("category")
+
+
+class ComplaintItemDeleteView(generics.DestroyAPIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return ComplaintItem.objects.filter(is_deleted=False)
+
+    def perform_destroy(self, instance):
+        instance.is_deleted = True
+        instance.is_active = False
+
+        instance.save(
+            update_fields=[
+                "is_deleted",
+                "is_active",
+                "updated_at",
+            ]
+        )
+
+class ComplaintServiceMapListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ComplaintServiceMapSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return ComplaintServiceMap.objects.filter(
+            is_deleted=False
+        ).select_related(
+            "complaint_item",
+            "service_item",
+        ).order_by(
+            "complaint_item__name",
+            "service_item__name",
+        )
+
+    def perform_create(self, serializer):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied("Admin access required.")
+
+        serializer.save(created_by=self.request.user)
+
+
+class ComplaintServiceMapDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = ComplaintServiceMapSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return ComplaintServiceMap.objects.filter(
+            is_deleted=False
+        ).select_related(
+            "complaint_item",
+            "service_item",
+        )
+
+
+class ComplaintServiceMapDeleteView(generics.DestroyAPIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied("Admin access required.")
+
+        return ComplaintServiceMap.objects.filter(is_deleted=False)
+
+    def perform_destroy(self, instance):
+        instance.is_deleted = True
+        instance.is_active = False
+
+        instance.save(
+            update_fields=[
+                "is_deleted",
+                "is_active",
+                "updated_at",
+            ]
+        )
+
+class ServicePartKitListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ServicePartKitSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage service part kits."
+            )
+
+        return ServicePartKit.objects.filter(
+            is_deleted=False
+        ).select_related(
+            "service_item",
+            "part",
+        )
+
+    def perform_create(self, serializer):
+
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage service part kits."
+            )
+
+        serializer.save(created_by=self.request.user)
+
+
+class ServicePartKitDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = ServicePartKitSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage service part kits."
+            )
+
+        return ServicePartKit.objects.filter(
+            is_deleted=False
+        ).select_related(
+            "service_item",
+            "part",
+        )
+
+
+class ServicePartKitDeleteView(generics.DestroyAPIView):
+
+    serializer_class = ServicePartKitSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage service part kits."
+            )
+
+        return ServicePartKit.objects.filter(
+            is_deleted=False
+        )
+
+    def perform_destroy(self, instance):
+
+        instance.is_deleted = True
+        instance.is_active = False
+
+        instance.save(
+            update_fields=[
+                "is_deleted",
+                "is_active",
+                "updated_at",
+            ]
+        )
+
+class ServicePackageListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ServicePackageSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage service packages."
+            )
+
+        return ServicePackage.objects.filter(
+            is_deleted=False
+        ).order_by("name")
+
+    def perform_create(self, serializer):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage service packages."
+            )
+
+        serializer.save(created_by=self.request.user)
+
+
+class ServicePackageDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = ServicePackageSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage service packages."
+            )
+
+        return ServicePackage.objects.filter(
+            is_deleted=False
+        )
+
+
+class ServicePackageDeleteView(generics.DestroyAPIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage service packages."
+            )
+
+        return ServicePackage.objects.filter(
+            is_deleted=False
+        )
+
+    def perform_destroy(self, instance):
+        instance.is_deleted = True
+        instance.is_active = False
+        instance.save(
+            update_fields=["is_deleted", "is_active", "updated_at"]
+
+
+        )
+
+class ServicePackageItemListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ServicePackageItemSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage package items."
+            )
+
+        return ServicePackageItem.objects.filter(
+            is_deleted=False
+        ).select_related(
+            "service_package",
+            "service_item",
+        )
+
+    def perform_create(self, serializer):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage package items."
+            )
+
+        serializer.save(created_by=self.request.user)
+
+
+class ServicePackageItemDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = ServicePackageItemSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage package items."
+            )
+
+        return ServicePackageItem.objects.filter(
+            is_deleted=False
+        ).select_related(
+            "service_package",
+            "service_item",
+        )
+
+
+class ServicePackageItemDeleteView(generics.DestroyAPIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        if (
+            not self.request.user.is_superuser
+            and self.request.user.role != "ADMIN"
+        ):
+            raise PermissionDenied(
+                "Only administrators can manage package items."
+            )
+
+        return ServicePackageItem.objects.filter(
+            is_deleted=False
+        )
 
     def perform_destroy(self, instance):
         instance.is_deleted = True

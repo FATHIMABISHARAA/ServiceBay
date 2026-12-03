@@ -12,6 +12,17 @@ from .models import (
     ServiceCategory,
     ServiceItem,
     ServiceItemPrice,
+    Part,
+    VehicleMake,
+    VehicleModel,
+    ComplaintCategory,
+    ComplaintItem,
+    ComplaintServiceMap,
+    ServicePartKit,
+    ServicePackage,
+    ServicePackageItem,
+    
+
 )
 from django.core.exceptions import ValidationError
 
@@ -623,5 +634,1260 @@ class ServiceItemAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data), 0)
 
+class PartAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="partadmin",
+            password="AdminPassword123!",
+            role="ADMIN",
+        )
+
+        self.advisor = User.objects.create_user(
+            username="partadvisor",
+            password="AdvisorPassword123!",
+            role="ADVISOR",
+        )
+
+        self.technician = User.objects.create_user(
+            username="parttechnician",
+            password="TechnicianPassword123!",
+            role="TECHNICIAN",
+        )
+
+        self.url = "/api/workshop/parts/"
+
+        self.part = Part.objects.create(
+            code="OILFILTER001",
+            name="Engine Oil Filter",
+            part_number="OF-1001",
+            hsn_code="84212300",
+            unit_of_measure="Piece",
+            selling_price="350.00",
+            tax_rate="18.00",
+            created_by=self.admin,
+        )
+
+    def test_admin_can_view_parts(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(
+            response.data[0]["name"],
+            "Engine Oil Filter",
+        )
+
+    def test_admin_can_create_part(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            {
+                "code": "BRAKEPAD001",
+                "name": "Front Brake Pad",
+                "part_number": "BP-2001",
+                "hsn_code": "87083000",
+                "unit_of_measure": "Set",
+                "selling_price": "1200.00",
+                "tax_rate": "18.00",
+                "is_active": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        created_part = Part.objects.get(
+            code="BRAKEPAD001"
+        )
+
+        self.assertEqual(
+            created_part.selling_price,
+            1200.00,
+        )
+
+        self.assertEqual(
+            created_part.created_by,
+            self.admin,
+        )
+
+    def test_admin_can_update_part(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.patch(
+            f"{self.url}{self.part.id}/",
+            {
+                "selling_price": "400.00",
+                "is_active": False,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.part.refresh_from_db()
+
+        self.assertEqual(
+            self.part.selling_price,
+            400.00,
+        )
+
+        self.assertFalse(self.part.is_active)
+
+    def test_advisor_cannot_view_parts(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_technician_cannot_view_parts(self):
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_advisor_cannot_create_part(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.url,
+            {
+                "code": "TEST001",
+                "name": "Test Part",
+                "unit_of_measure": "Piece",
+                "selling_price": "100.00",
+                "tax_rate": "18.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_deleted_part_is_not_visible(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.delete(
+            f"{self.url}{self.part.id}/delete/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+        self.part.refresh_from_db()
+
+        self.assertTrue(self.part.is_deleted)
+        self.assertFalse(self.part.is_active)
+
+        list_response = self.client.get(self.url)
+
+        self.assertEqual(
+            list_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(len(list_response.data), 0)
+
+    def test_part_is_not_permanently_deleted(self):
+        self.client.force_authenticate(user=self.admin)
+
+        self.client.delete(
+            f"{self.url}{self.part.id}/delete/"
+        )
+
+        self.assertTrue(
+            Part.objects.filter(
+                id=self.part.id
+            ).exists()
+        )
+class VehicleMakeAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="vehiclemakeadmin",
+            password="AdminPassword123!",
+            role="ADMIN",
+        )
+
+        self.advisor = User.objects.create_user(
+            username="vehiclemakeadvisor",
+            password="AdvisorPassword123!",
+            role="ADVISOR",
+        )
+
+        self.technician = User.objects.create_user(
+            username="vehiclemaketechnician",
+            password="TechnicianPassword123!",
+            role="TECHNICIAN",
+        )
+
+        self.url = "/api/workshop/vehicle-makes/"
+
+        self.make = VehicleMake.objects.create(
+            name="Hyundai",
+            created_by=self.admin,
+        )
+
+    def test_admin_can_view_vehicle_makes(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["name"], "Hyundai")
+
+    def test_admin_can_create_vehicle_make(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            {
+                "name": "Toyota",
+                "is_active": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        make = VehicleMake.objects.get(name="Toyota")
+
+        self.assertEqual(make.created_by, self.admin)
+
+    def test_admin_can_update_vehicle_make(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.patch(
+            f"{self.url}{self.make.id}/",
+            {
+                "name": "Hyundai Motors",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.make.refresh_from_db()
+
+        self.assertEqual(self.make.name, "Hyundai Motors")
+
+    def test_advisor_cannot_view_vehicle_makes(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_technician_cannot_view_vehicle_makes(self):
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_admin_can_soft_delete_vehicle_make(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.delete(
+            f"{self.url}{self.make.id}/delete/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+        self.make.refresh_from_db()
+
+        self.assertTrue(self.make.is_deleted)
+        self.assertFalse(self.make.is_active)
+
+    def test_deleted_vehicle_make_does_not_appear_in_list(self):
+        self.make.is_deleted = True
+        self.make.save()
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(len(response.data), 0)
+
+    def test_vehicle_make_is_not_permanently_deleted(self):
+        self.client.force_authenticate(user=self.admin)
+
+        self.client.delete(
+            f"{self.url}{self.make.id}/delete/"
+        )
+
+        self.assertTrue(
+            VehicleMake.objects.filter(
+                id=self.make.id
+            ).exists()
+        )
+class VehicleModelAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="vehiclemodeladmin",
+            password="AdminPassword123!",
+            role="ADMIN",
+        )
+
+        self.advisor = User.objects.create_user(
+            username="vehiclemodeladvisor",
+            password="AdvisorPassword123!",
+            role="ADVISOR",
+        )
+
+        self.technician = User.objects.create_user(
+            username="vehiclemodeltechnician",
+            password="TechnicianPassword123!",
+            role="TECHNICIAN",
+        )
+
+        self.make = VehicleMake.objects.create(
+            name="Hyundai",
+            created_by=self.admin,
+        )
+
+        self.vehicle_model = VehicleModel.objects.create(
+            make=self.make,
+            name="i20",
+            vehicle_segment="HATCHBACK",
+            created_by=self.admin,
+        )
+
+        self.url = "/api/workshop/vehicle-models/"
+
+    def test_admin_can_view_vehicle_models(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["name"], "i20")
+        self.assertEqual(response.data[0]["make_name"], "Hyundai")
+
+    def test_admin_can_create_vehicle_model(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            {
+                "make": self.make.id,
+                "name": "Creta",
+                "vehicle_segment": "SUV",
+                "is_active": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        vehicle_model = VehicleModel.objects.get(
+            make=self.make,
+            name="Creta",
+        )
+
+        self.assertEqual(
+            vehicle_model.vehicle_segment,
+            "SUV",
+        )
+
+        self.assertEqual(
+            vehicle_model.created_by,
+            self.admin,
+        )
+
+    def test_admin_can_update_vehicle_model(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.patch(
+            f"{self.url}{self.vehicle_model.id}/",
+            {
+                "name": "i20 N Line",
+                "vehicle_segment": "HATCHBACK",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.vehicle_model.refresh_from_db()
+
+        self.assertEqual(
+            self.vehicle_model.name,
+            "i20 N Line",
+        )
+
+    def test_advisor_cannot_view_vehicle_models(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_technician_cannot_view_vehicle_models(self):
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_advisor_cannot_create_vehicle_model(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.url,
+            {
+                "make": self.make.id,
+                "name": "Venue",
+                "vehicle_segment": "SUV",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_admin_can_soft_delete_vehicle_model(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.delete(
+            f"{self.url}{self.vehicle_model.id}/delete/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+        self.vehicle_model.refresh_from_db()
+
+        self.assertTrue(self.vehicle_model.is_deleted)
+        self.assertFalse(self.vehicle_model.is_active)
+
+    def test_deleted_vehicle_model_does_not_appear_in_list(self):
+        self.vehicle_model.is_deleted = True
+        self.vehicle_model.save()
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(len(response.data), 0)
+
+    def test_vehicle_model_is_not_permanently_deleted(self):
+        self.client.force_authenticate(user=self.admin)
+
+        self.client.delete(
+            f"{self.url}{self.vehicle_model.id}/delete/"
+        )
+
+        self.assertTrue(
+            VehicleModel.objects.filter(
+                id=self.vehicle_model.id
+            ).exists()
+        )
+
+class ComplaintCategoryAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="complaintadmin",
+            password="AdminPassword123!",
+            role="ADMIN",
+        )
+
+        self.advisor = User.objects.create_user(
+            username="complaintadvisor",
+            password="AdminPassword123!",
+            role="ADVISOR",
+        )
+
+        self.url = "/api/workshop/complaint-categories/"
+
+    def test_admin_can_create_complaint_category(self):
+        self.client.force_authenticate(user=self.admin)
+
+        data = {
+            "name": "Engine",
+            "sort_order": 1,
+            "is_active": True,
+        }
+
+        response = self.client.post(self.url, data)
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(ComplaintCategory.objects.count(), 1)
+
+        category = ComplaintCategory.objects.first()
+        self.assertEqual(category.name, "Engine")
+        self.assertEqual(category.created_by, self.admin)
+
+    def test_admin_can_list_complaint_categories(self):
+        ComplaintCategory.objects.create(
+            name="Engine",
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_advisor_cannot_create_complaint_category(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        data = {
+            "name": "Electrical",
+            "sort_order": 2,
+            "is_active": True,
+        }
+
+        response = self.client.post(self.url, data)
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_can_update_complaint_category(self):
+        category = ComplaintCategory.objects.create(
+            name="Engine",
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.patch(
+            f"{self.url}{category.id}/",
+            {"name": "Engine Problems"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        category.refresh_from_db()
+        self.assertEqual(category.name, "Engine Problems")
+
+    def test_admin_can_soft_delete_complaint_category(self):
+        category = ComplaintCategory.objects.create(
+            name="Engine",
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.delete(
+            f"{self.url}{category.id}/delete/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        category.refresh_from_db()
+        self.assertTrue(category.is_deleted)
+        self.assertFalse(category.is_active)
+
+    def test_deleted_categories_are_not_listed(self):
+        ComplaintCategory.objects.create(
+            name="Engine",
+            is_deleted=True,
+            is_active=False,
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 0)
+
+class ComplaintItemAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="itemadmin",
+            password="AdminPassword123!",
+            role="ADMIN",
+        )
+
+        self.advisor = User.objects.create_user(
+            username="itemadvisor",
+            password="AdminPassword123!",
+            role="ADVISOR",
+        )
+
+        self.category = ComplaintCategory.objects.create(
+            name="Engine",
+            created_by=self.admin,
+        )
+
+        self.url = "/api/workshop/complaint-items/"
+
+    def test_admin_can_create_complaint_item(self):
+        self.client.force_authenticate(user=self.admin)
+
+        data = {
+            "category": self.category.id,
+            "name": "Engine Noise",
+            "malayalam_name": "എഞ്ചിൻ ശബ്ദം",
+            "is_active": True,
+        }
+
+        response = self.client.post(self.url, data)
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(ComplaintItem.objects.count(), 1)
+
+        item = ComplaintItem.objects.first()
+        self.assertEqual(item.name, "Engine Noise")
+        self.assertEqual(item.created_by, self.admin)
+
+    def test_admin_can_list_complaint_items(self):
+        ComplaintItem.objects.create(
+            category=self.category,
+            name="Engine Noise",
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_advisor_cannot_create_complaint_item(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        data = {
+            "category": self.category.id,
+            "name": "Engine Noise",
+        }
+
+        response = self.client.post(self.url, data)
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_can_update_complaint_item(self):
+        item = ComplaintItem.objects.create(
+            category=self.category,
+            name="Engine Noise",
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.patch(
+            f"{self.url}{item.id}/",
+            {"name": "Abnormal Engine Noise"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        item.refresh_from_db()
+        self.assertEqual(item.name, "Abnormal Engine Noise")
+
+    def test_admin_can_soft_delete_complaint_item(self):
+        item = ComplaintItem.objects.create(
+            category=self.category,
+            name="Engine Noise",
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.delete(
+            f"{self.url}{item.id}/delete/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        item.refresh_from_db()
+        self.assertTrue(item.is_deleted)
+        self.assertFalse(item.is_active)
+
+    def test_deleted_complaint_items_are_not_listed(self):
+        ComplaintItem.objects.create(
+            category=self.category,
+            name="Engine Noise",
+            is_deleted=True,
+            is_active=False,
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 0)
+
+class ComplaintServiceMapAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="mappingadmin",
+            password="AdminPassword123!",
+            role="ADMIN",
+        )
+
+        self.advisor = User.objects.create_user(
+            username="mappingadvisor",
+            password="AdminPassword123!",
+            role="ADVISOR",
+        )
+
+        self.category = ComplaintCategory.objects.create(
+            name="Engine",
+            created_by=self.admin,
+        )
+
+        self.complaint = ComplaintItem.objects.create(
+            category=self.category,
+            name="Engine Noise",
+            created_by=self.admin,
+        )
+
+        self.service_category = ServiceCategory.objects.create(
+            name="General Service",
+            created_by=self.admin,
+        )
+
+        self.service = ServiceItem.objects.create(
+            category=self.service_category,
+            code="ENG001",
+            name="Engine Inspection",
+            created_by=self.admin,
+        )
+
+        self.url = "/api/workshop/complaint-service-maps/"
+
+    def test_admin_can_create_complaint_service_mapping(self):
+        self.client.force_authenticate(user=self.admin)
+
+        data = {
+            "complaint_item": self.complaint.id,
+            "service_item": self.service.id,
+            "mapping_type": "AUTO_ADD",
+            "is_active": True,
+        }
+
+        response = self.client.post(self.url, data)
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(ComplaintServiceMap.objects.count(), 1)
+
+        mapping = ComplaintServiceMap.objects.first()
+        self.assertEqual(mapping.mapping_type, "AUTO_ADD")
+        self.assertEqual(mapping.created_by, self.admin)
+
+    def test_admin_can_list_complaint_service_mappings(self):
+        ComplaintServiceMap.objects.create(
+            complaint_item=self.complaint,
+            service_item=self.service,
+            mapping_type="SUGGEST",
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_advisor_cannot_create_complaint_service_mapping(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        data = {
+            "complaint_item": self.complaint.id,
+            "service_item": self.service.id,
+            "mapping_type": "SUGGEST",
+        }
+
+        response = self.client.post(self.url, data)
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_can_update_complaint_service_mapping(self):
+        mapping = ComplaintServiceMap.objects.create(
+            complaint_item=self.complaint,
+            service_item=self.service,
+            mapping_type="SUGGEST",
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.patch(
+            f"{self.url}{mapping.id}/",
+            {"mapping_type": "AUTO_ADD"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        mapping.refresh_from_db()
+        self.assertEqual(mapping.mapping_type, "AUTO_ADD")
+
+    def test_admin_can_soft_delete_complaint_service_mapping(self):
+        mapping = ComplaintServiceMap.objects.create(
+            complaint_item=self.complaint,
+            service_item=self.service,
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.delete(
+            f"{self.url}{mapping.id}/delete/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        mapping.refresh_from_db()
+        self.assertTrue(mapping.is_deleted)
+        self.assertFalse(mapping.is_active)
+
+    def test_deleted_mappings_are_not_listed(self):
+        ComplaintServiceMap.objects.create(
+            complaint_item=self.complaint,
+            service_item=self.service,
+            is_deleted=True,
+            is_active=False,
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 0)
+
+    def test_invalid_mapping_type_is_rejected(self):
+        self.client.force_authenticate(user=self.admin)
+
+        data = {
+            "complaint_item": self.complaint.id,
+            "service_item": self.service.id,
+            "mapping_type": "INVALID",
+        }
+
+        response = self.client.post(self.url, data)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
 
+class ServicePartKitAPITests(APITestCase):
+
+    def setUp(self):
+
+        self.admin = User.objects.create_user(
+            username="kitadmin",
+            password="TestPass123!",
+            role="ADMIN",
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        self.category = ServiceCategory.objects.create(
+            name="Engine Services",
+        )
+
+        self.service_item = ServiceItem.objects.create(
+            category=self.category,
+            code="ENG001",
+            name="Engine Oil Change",
+        )
+
+        self.part = Part.objects.create(
+            code="OIL001",
+            name="Engine Oil",
+            selling_price=750,
+        )
+
+        self.list_url = "/api/workshop/service-part-kits/"
+
+    def test_create_service_part_kit(self):
+
+        response = self.client.post(
+            self.list_url,
+            {
+                "service_item": self.service_item.id,
+                "part": self.part.id,
+                "quantity": "3.00",
+                "is_optional": False,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(ServicePartKit.objects.count(), 1)
+
+    def test_list_service_part_kits(self):
+
+        ServicePartKit.objects.create(
+            service_item=self.service_item,
+            part=self.part,
+            quantity=2,
+        )
+
+        response = self.client.get(self.list_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_update_service_part_kit(self):
+
+        kit = ServicePartKit.objects.create(
+            service_item=self.service_item,
+            part=self.part,
+            quantity=2,
+        )
+
+        response = self.client.patch(
+            f"{self.list_url}{kit.id}/",
+            {"quantity": "4.00"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        kit.refresh_from_db()
+        self.assertEqual(str(kit.quantity), "4.00")
+
+    def test_soft_delete_service_part_kit(self):
+
+        kit = ServicePartKit.objects.create(
+            service_item=self.service_item,
+            part=self.part,
+        )
+
+        response = self.client.delete(
+            f"{self.list_url}{kit.id}/delete/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        kit.refresh_from_db()
+        self.assertTrue(kit.is_deleted)
+        self.assertFalse(kit.is_active)
+
+    def test_duplicate_service_part_kit_rejected(self):
+
+        ServicePartKit.objects.create(
+            service_item=self.service_item,
+            part=self.part,
+        )
+
+        response = self.client.post(
+            self.list_url,
+            {
+                "service_item": self.service_item.id,
+                "part": self.part.id,
+                "quantity": "1.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_inactive_part_rejected(self):
+
+        self.part.is_active = False
+        self.part.save()
+
+        response = self.client.post(
+            self.list_url,
+            {
+                "service_item": self.service_item.id,
+                "part": self.part.id,
+                "quantity": "1.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class ServicePackageAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="packageadmin",
+            password="testpass123",
+            role="ADMIN",
+        )
+        self.client.force_authenticate(user=self.admin)
+
+    def test_create_service_package(self):
+        data = {
+            "name": "Basic Service Package",
+            "description": "Basic vehicle maintenance",
+        }
+
+        response = self.client.post(
+            "/api/workshop/service-packages/",
+            data,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            response.data["name"],
+            "Basic Service Package",
+        )
+
+    def test_list_service_packages(self):
+        ServicePackage.objects.create(
+            name="Basic Package",
+            created_by=self.admin,
+        )
+
+        response = self.client.get(
+            "/api/workshop/service-packages/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_update_service_package(self):
+        package = ServicePackage.objects.create(
+            name="Basic Package",
+            created_by=self.admin,
+        )
+
+        response = self.client.patch(
+            f"/api/workshop/service-packages/{package.id}/",
+            {"name": "Premium Package"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["name"], "Premium Package")
+
+    def test_soft_delete_service_package(self):
+        package = ServicePackage.objects.create(
+            name="Basic Package",
+            created_by=self.admin,
+        )
+
+        response = self.client.delete(
+            f"/api/workshop/service-packages/{package.id}/delete/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        package.refresh_from_db()
+
+        self.assertTrue(package.is_deleted)
+        self.assertFalse(package.is_active)
+
+    def test_duplicate_service_package_name_rejected(self):
+        ServicePackage.objects.create(
+            name="Basic Package",
+            created_by=self.admin,
+        )
+
+        response = self.client.post(
+            "/api/workshop/service-packages/",
+            {"name": "basic package"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class ServicePackageItemAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="packageitemadmin",
+            password="testpass123",
+            role="ADMIN",
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        self.category = ServiceCategory.objects.create(
+            name="Package Test Category",
+        )
+
+        self.service_item = ServiceItem.objects.create(
+            category=self.category,
+            code="PKG001",
+            name="Package Test Service",
+        )
+
+        self.package = ServicePackage.objects.create(
+            name="Package Item Test",
+            created_by=self.admin,
+        )
+
+    def test_create_service_package_item(self):
+        data = {
+            "service_package": self.package.id,
+            "service_item": self.service_item.id,
+            "quantity": "1.00",
+        }
+
+        response = self.client.post(
+            "/api/workshop/service-package-items/",
+            data,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["quantity"], "1.00")
+
+    def test_list_service_package_items(self):
+        ServicePackageItem.objects.create(
+            service_package=self.package,
+            service_item=self.service_item,
+            created_by=self.admin,
+        )
+
+        response = self.client.get(
+            "/api/workshop/service-package-items/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_update_service_package_item(self):
+        package_item = ServicePackageItem.objects.create(
+            service_package=self.package,
+            service_item=self.service_item,
+            created_by=self.admin,
+        )
+
+        response = self.client.patch(
+            f"/api/workshop/service-package-items/{package_item.id}/",
+            {"quantity": "2.00"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["quantity"], "2.00")
+
+    def test_soft_delete_service_package_item(self):
+        package_item = ServicePackageItem.objects.create(
+            service_package=self.package,
+            service_item=self.service_item,
+            created_by=self.admin,
+        )
+
+        response = self.client.delete(
+            f"/api/workshop/service-package-items/{package_item.id}/delete/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        package_item.refresh_from_db()
+
+        self.assertTrue(package_item.is_deleted)
+        self.assertFalse(package_item.is_active)
+
+    def test_duplicate_service_item_rejected(self):
+        ServicePackageItem.objects.create(
+            service_package=self.package,
+            service_item=self.service_item,
+            created_by=self.admin,
+        )
+
+        response = self.client.post(
+            "/api/workshop/service-package-items/",
+            {
+                "service_package": self.package.id,
+                "service_item": self.service_item.id,
+                "quantity": "1.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_inactive_service_item_rejected(self):
+        self.service_item.is_active = False
+        self.service_item.save()
+
+        response = self.client.post(
+            "/api/workshop/service-package-items/",
+            {
+                "service_package": self.package.id,
+                "service_item": self.service_item.id,
+                "quantity": "1.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

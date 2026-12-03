@@ -11,6 +11,33 @@ from .views import (
     ServiceItemListCreateView,
     ServiceItemDetailView,
     ServiceItemDeleteView,
+    PartListCreateView,
+    PartDetailView,
+    PartDeleteView,
+    VehicleMakeListCreateView,
+    VehicleMakeDetailView,
+    VehicleMakeDeleteView,
+    VehicleModelListCreateView,
+    VehicleModelDetailView,
+    VehicleModelDeleteView,
+    ComplaintCategoryListCreateView,
+    ComplaintCategoryDetailView,
+    ComplaintCategoryDeleteView,
+    ComplaintItemListCreateView,
+    ComplaintItemDetailView,
+    ComplaintItemDeleteView,
+    ComplaintServiceMapListCreateView,
+    ComplaintServiceMapDetailView,
+    ComplaintServiceMapDeleteView,
+    ServicePartKitListCreateView,
+    ServicePartKitDetailView,
+    ServicePartKitDeleteView,
+    ServicePackageListCreateView,
+    ServicePackageDetailView,
+    ServicePackageDeleteView,
+    ServicePackageItemListCreateView,
+    ServicePackageItemDetailView,
+    ServicePackageItemDeleteView,
 )
 
 urlpatterns = [
@@ -55,5 +82,159 @@ urlpatterns = [
         "service-items/<int:pk>/delete/",
         ServiceItemDeleteView.as_view(),
         name="service-item-delete",
+    ),
+        # Parts
+    path(
+        "parts/",
+        PartListCreateView.as_view(),
+        name="part-list-create",
+    ),
+
+    path(
+        "parts/<int:pk>/",
+        PartDetailView.as_view(),
+        name="part-detail",
+    ),
+
+    path(
+        "parts/<int:pk>/delete/",
+        PartDeleteView.as_view(),
+        name="part-delete",
+    ),
+        # Vehicle Makes
+    path(
+        "vehicle-makes/",
+        VehicleMakeListCreateView.as_view(),
+        name="vehicle-make-list-create",
+    ),
+
+    path(
+        "vehicle-makes/<int:pk>/",
+        VehicleMakeDetailView.as_view(),
+        name="vehicle-make-detail",
+    ),
+
+    path(
+        "vehicle-makes/<int:pk>/delete/",
+        VehicleMakeDeleteView.as_view(),
+        name="vehicle-make-delete",
+    ),
+        # Vehicle Models
+    path(
+        "vehicle-models/",
+        VehicleModelListCreateView.as_view(),
+        name="vehicle-model-list-create",
+    ),
+
+    path(
+        "vehicle-models/<int:pk>/",
+        VehicleModelDetailView.as_view(),
+        name="vehicle-model-detail",
+    ),
+
+    path(
+        "vehicle-models/<int:pk>/delete/",
+        VehicleModelDeleteView.as_view(),
+        name="vehicle-model-delete",
+    ),
+        # Complaint Categories
+    path(
+        "complaint-categories/",
+        ComplaintCategoryListCreateView.as_view(),
+        name="complaint-category-list-create",
+    ),
+
+    path(
+        "complaint-categories/<int:pk>/",
+        ComplaintCategoryDetailView.as_view(),
+        name="complaint-category-detail",
+    ),
+
+    path(
+        "complaint-categories/<int:pk>/delete/",
+        ComplaintCategoryDeleteView.as_view(),
+        name="complaint-category-delete",
+    ),
+
+    # Complaint Items
+    path(
+        "complaint-items/",
+        ComplaintItemListCreateView.as_view(),
+        name="complaint-item-list-create",
+    ),
+
+    path(
+        "complaint-items/<int:pk>/",
+        ComplaintItemDetailView.as_view(),
+        name="complaint-item-detail",
+    ),
+
+    path(
+        "complaint-items/<int:pk>/delete/",
+        ComplaintItemDeleteView.as_view(),
+        name="complaint-item-delete",
+    ),
+
+    # Complaint Service Mappings
+    path(
+        "complaint-service-maps/",
+        ComplaintServiceMapListCreateView.as_view(),
+        name="complaint-service-map-list-create",
+    ),
+
+    path(
+        "complaint-service-maps/<int:pk>/",
+        ComplaintServiceMapDetailView.as_view(),
+        name="complaint-service-map-detail",
+    ),
+
+    path(
+        "complaint-service-maps/<int:pk>/delete/",
+        ComplaintServiceMapDeleteView.as_view(),
+        name="complaint-service-map-delete",
+    ),
+    path(
+    "service-part-kits/",
+    ServicePartKitListCreateView.as_view(),
+    name="service-part-kit-list-create",
+    ),
+
+    path(
+        "service-part-kits/<int:pk>/",
+        ServicePartKitDetailView.as_view(),
+        name="service-part-kit-detail",
+    ),
+
+    path(
+        "service-part-kits/<int:pk>/delete/",
+        ServicePartKitDeleteView.as_view(),
+        name="service-part-kit-delete",
+    ),
+    # Service Packages
+    path(
+        "service-packages/",
+        ServicePackageListCreateView.as_view(),
+    ),
+    path(
+        "service-packages/<int:pk>/",
+        ServicePackageDetailView.as_view(),
+    ),
+    path(
+        "service-packages/<int:pk>/delete/",
+        ServicePackageDeleteView.as_view(),
+    ),
+
+    # Service Package Items
+    path(
+        "service-package-items/",
+        ServicePackageItemListCreateView.as_view(),
+    ),
+    path(
+        "service-package-items/<int:pk>/",
+        ServicePackageItemDetailView.as_view(),
+    ),
+    path(
+        "service-package-items/<int:pk>/delete/",
+        ServicePackageItemDeleteView.as_view(),
     ),
 ]

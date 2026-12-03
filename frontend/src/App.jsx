@@ -20,6 +20,12 @@ import RolesPermissions from './pages/admin/RolesPermissions'
 import WorkshopSettings from './pages/admin/WorkshopSettings'
 import AuditLogs from './pages/admin/AuditLogs'
 import ServiceCategories from './pages/admin/ServiceCategories'
+import ServiceItems from './pages/admin/ServiceItems'
+import Parts from './pages/admin/Parts'
+import VehicleMakesModels from './pages/admin/VehicleMakesModels'
+import ComplaintManagement from './pages/admin/ComplaintManagement'
+import ServicePartKits from './pages/admin/ServicePartKits'
+
 
 function RoleDashboardRedirect() {
   const { user, loading } = useAuth()
@@ -73,7 +79,26 @@ function App() {
                 path="/admin/service-categories"
                 element={<ServiceCategories />}
               />
-
+              <Route
+                path="/admin/service-items"
+                element={<ServiceItems />}
+              />
+              <Route
+                path="/admin/parts"
+                element={<Parts />}
+              />
+              <Route
+                path="/admin/vehicle-makes-models"
+                element={<VehicleMakesModels />}
+              />
+              <Route
+                path="/admin/complaints"
+                element={<ComplaintManagement />}
+              />
+              <Route
+                path="/admin/service-part-kits"
+                element={<ServicePartKits />}
+              />
               <Route
                 path="/admin/permissions"
                 element={<RolesPermissions />}

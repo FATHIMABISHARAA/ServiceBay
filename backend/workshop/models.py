@@ -226,6 +226,7 @@ class ServiceCategory(models.Model):
 
 class ServiceItem(models.Model):
 
+
     category = models.ForeignKey(
         ServiceCategory,
         on_delete=models.PROTECT,
@@ -341,6 +342,18 @@ class ServiceItemPrice(models.Model):
         ],
     )
 
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_service_item_prices",
+    )
+
     created_at = models.DateTimeField(
         auto_now_add=True,
     )
@@ -361,3 +374,507 @@ class ServiceItemPrice(models.Model):
     def __str__(self):
         return f"{self.service_item.name} - {self.vehicle_segment}"
 
+
+
+class Part(models.Model):
+
+    code = models.CharField(
+        max_length=50,
+        unique=True,
+    )
+
+    name = models.CharField(
+        max_length=200,
+    )
+
+    part_number = models.CharField(
+        max_length=100,
+        blank=True,
+    )
+
+    hsn_code = models.CharField(
+        max_length=20,
+        blank=True,
+    )
+
+    unit_of_measure = models.CharField(
+        max_length=30,
+    )
+
+    selling_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+
+    tax_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        validators=[
+            MinValueValidator(0),
+            MaxValueValidator(100),
+        ],
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_parts",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+
+class ServicePartKit(models.Model):
+
+    service_item = models.ForeignKey(
+        ServiceItem,
+        on_delete=models.PROTECT,
+        related_name="part_kits",
+    )
+
+    part = models.ForeignKey(
+        Part,
+        on_delete=models.PROTECT,
+        related_name="service_part_kits",
+    )
+
+    quantity = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=1,
+        validators=[
+            MinValueValidator(0.01),
+        ],
+    )
+
+    is_optional = models.BooleanField(
+        default=False,
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_service_part_kits",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["service_item__name", "part__name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["service_item", "part"],
+                condition=models.Q(is_deleted=False),
+                name="unique_active_service_part_kit",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.service_item.name} - "
+            f"{self.part.name}"
+        )
+
+    
+class ServicePackage(models.Model):
+
+    name = models.CharField(
+        max_length=200,
+        unique=True,
+    )
+
+    description = models.TextField(
+        blank=True,
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_service_packages",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+class ServicePackageItem(models.Model):
+
+    service_package = models.ForeignKey(
+        ServicePackage,
+        on_delete=models.PROTECT,
+        related_name="package_items",
+    )
+
+    service_item = models.ForeignKey(
+        ServiceItem,
+        on_delete=models.PROTECT,
+        related_name="package_inclusions",
+    )
+
+    quantity = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=1,
+        validators=[
+            MinValueValidator(0.01),
+        ],
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_service_package_items",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["service_package__name", "service_item__name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["service_package", "service_item"],
+                condition=models.Q(is_deleted=False),
+                name="unique_active_service_package_item",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.service_package.name} - "
+            f"{self.service_item.name}"
+        )
+
+class VehicleMake(models.Model):
+
+    name = models.CharField(
+        max_length=100,
+        unique=True,
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_vehicle_makes",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+class VehicleModel(models.Model):
+
+    class VehicleSegment(models.TextChoices):
+        HATCHBACK = "HATCHBACK", "Hatchback"
+        SEDAN = "SEDAN", "Sedan"
+        SUV = "SUV", "SUV"
+        MUV = "MUV", "MUV"
+        COMMERCIAL = "COMMERCIAL", "Commercial"
+
+    make = models.ForeignKey(
+        VehicleMake,
+        on_delete=models.PROTECT,
+        related_name="vehicle_models",
+    )
+
+    name = models.CharField(
+        max_length=100,
+    )
+
+    vehicle_segment = models.CharField(
+        max_length=20,
+        choices=VehicleSegment.choices,
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_vehicle_models",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["make__name", "name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["make", "name"],
+                name="unique_vehicle_model_per_make",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.make.name} - {self.name}"
+
+
+
+class ComplaintCategory(models.Model):
+
+    name = models.CharField(
+        max_length=100,
+        unique=True,
+    )
+
+    sort_order = models.PositiveIntegerField(
+        default=0,
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_complaint_categories",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+
+    def __str__(self):
+        return self.name
+
+class ComplaintItem(models.Model):
+
+    category = models.ForeignKey(
+        ComplaintCategory,
+        on_delete=models.PROTECT,
+        related_name="complaint_items",
+    )
+
+    name = models.CharField(
+        max_length=200,
+    )
+
+    malayalam_name = models.CharField(
+        max_length=200,
+        blank=True,
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_complaint_items",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["category__sort_order", "name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["category", "name"],
+                condition=models.Q(is_deleted=False),
+                name="unique_active_complaint_per_category",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+class ComplaintServiceMap(models.Model):
+
+    class MappingType(models.TextChoices):
+        AUTO_ADD = "AUTO_ADD", "Auto Add"
+        SUGGEST = "SUGGEST", "Suggest"
+
+    complaint_item = models.ForeignKey(
+        ComplaintItem,
+        on_delete=models.PROTECT,
+        related_name="service_mappings",
+    )
+
+    service_item = models.ForeignKey(
+        ServiceItem,
+        on_delete=models.PROTECT,
+        related_name="complaint_mappings",
+    )
+
+    mapping_type = models.CharField(
+        max_length=20,
+        choices=MappingType.choices,
+        default=MappingType.SUGGEST,
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_complaint_service_maps",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["complaint_item__name", "service_item__name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["complaint_item", "service_item"],
+                condition=models.Q(is_deleted=False),
+                name="unique_active_complaint_service_map",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.complaint_item.name} - "
+            f"{self.service_item.name}"
+        )

@@ -7,7 +7,18 @@ from .models import (
     ServiceCategory,
     ServiceItem,
     ServiceItemPrice,
+    Part,
+    VehicleMake,
+    VehicleModel,
+    ComplaintCategory,
+    ComplaintItem,
+    ComplaintServiceMap,
+    ServicePartKit,
+    ServicePackage,
+    ServicePackageItem,
+
 )
+from django.db import transaction
 
 class WorkshopSettingsSerializer(serializers.ModelSerializer):
 
@@ -143,6 +154,7 @@ class ServiceItemPriceSerializer(serializers.ModelSerializer):
         ]
 
 
+
 class ServiceItemSerializer(serializers.ModelSerializer):
 
     category_name = serializers.CharField(
@@ -181,21 +193,44 @@ class ServiceItemSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
+    def validate(self, attrs):
+        vehicle_prices = attrs.get("vehicle_prices", [])
+
+        segments = [
+            price["vehicle_segment"]
+            for price in vehicle_prices
+        ]
+
+        if len(segments) != len(set(segments)):
+            raise serializers.ValidationError({
+                "vehicle_prices": (
+                    "Duplicate vehicle segments are not allowed."
+                )
+            })
+
+        return attrs
+
     def create(self, validated_data):
         vehicle_prices_data = validated_data.pop(
             "vehicle_prices",
             [],
         )
 
-        service_item = ServiceItem.objects.create(
-            **validated_data
-        )
+        request = self.context.get("request")
+        user = request.user if request else None
 
-        for price_data in vehicle_prices_data:
-            ServiceItemPrice.objects.create(
-                service_item=service_item,
-                **price_data,
+        with transaction.atomic():
+
+            service_item = ServiceItem.objects.create(
+                **validated_data
             )
+
+            for price_data in vehicle_prices_data:
+                ServiceItemPrice.objects.create(
+                    service_item=service_item,
+                    created_by=user,
+                    **price_data,
+                )
 
         return service_item
 
@@ -205,19 +240,405 @@ class ServiceItemSerializer(serializers.ModelSerializer):
             None,
         )
 
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
+        request = self.context.get("request")
+        user = request.user if request else None
 
-        instance.save()
+        with transaction.atomic():
 
-        if vehicle_prices_data is not None:
-            for price_data in vehicle_prices_data:
-                ServiceItemPrice.objects.update_or_create(
-                    service_item=instance,
-                    vehicle_segment=price_data["vehicle_segment"],
-                    defaults={
-                        "labour_rate": price_data["labour_rate"],
-                    },
-                )
+            for attr, value in validated_data.items():
+                setattr(instance, attr, value)
+
+            instance.save()
+
+            if vehicle_prices_data is not None:
+
+                for price_data in vehicle_prices_data:
+
+                    segment = price_data["vehicle_segment"]
+
+                    existing_price = ServiceItemPrice.objects.filter(
+                        service_item=instance,
+                        vehicle_segment=segment,
+                    ).first()
+
+                    if existing_price:
+
+                        if existing_price.is_deleted:
+                            raise serializers.ValidationError({
+                                "vehicle_prices": (
+                                    f"The {segment} price is soft-deleted "
+                                    "and cannot be updated."
+                                )
+                            })
+
+                        existing_price.labour_rate = (
+                            price_data["labour_rate"]
+                        )
+
+                        existing_price.save(
+                            update_fields=[
+                                "labour_rate",
+                                "updated_at",
+                            ]
+                        )
+
+                    else:
+                        ServiceItemPrice.objects.create(
+                            service_item=instance,
+                            created_by=user,
+                            **price_data,
+                        )
 
         return instance
+class PartSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = Part
+
+        fields = [
+            "id",
+            "code",
+            "name",
+            "part_number",
+            "hsn_code",
+            "unit_of_measure",
+            "selling_price",
+            "tax_rate",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+        ]
+
+class VehicleMakeSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = VehicleMake
+
+        fields = [
+            "id",
+            "name",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+        ]
+
+class VehicleModelSerializer(serializers.ModelSerializer):
+
+    make_name = serializers.CharField(
+        source="make.name",
+        read_only=True,
+    )
+
+    vehicle_segment_display = serializers.CharField(
+        source="get_vehicle_segment_display",
+        read_only=True,
+    )
+
+    class Meta:
+        model = VehicleModel
+
+        fields = [
+            "id",
+            "make",
+            "make_name",
+            "name",
+            "vehicle_segment",
+            "vehicle_segment_display",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+        ]
+
+class ComplaintCategorySerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = ComplaintCategory
+        fields = [
+            "id",
+            "name",
+            "sort_order",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class ComplaintItemSerializer(serializers.ModelSerializer):
+
+    category_name = serializers.CharField(
+        source="category.name",
+        read_only=True,
+    )
+
+    class Meta:
+        model = ComplaintItem
+        fields = [
+            "id",
+            "category",
+            "category_name",
+            "name",
+            "malayalam_name",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class ComplaintServiceMapSerializer(serializers.ModelSerializer):
+
+    complaint_name = serializers.CharField(
+        source="complaint_item.name",
+        read_only=True,
+    )
+
+    service_name = serializers.CharField(
+        source="service_item.name",
+        read_only=True,
+    )
+
+    mapping_type_display = serializers.CharField(
+        source="get_mapping_type_display",
+        read_only=True,
+    )
+
+    class Meta:
+        model = ComplaintServiceMap
+        fields = [
+            "id",
+            "complaint_item",
+            "complaint_name",
+            "service_item",
+            "service_name",
+            "mapping_type",
+            "mapping_type_display",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+        ]
+
+class ServicePartKitSerializer(serializers.ModelSerializer):
+
+    service_item_name = serializers.CharField(
+        source="service_item.name",
+        read_only=True,
+    )
+
+    part_name = serializers.CharField(
+        source="part.name",
+        read_only=True,
+    )
+
+    part_code = serializers.CharField(
+        source="part.code",
+        read_only=True,
+    )
+
+    class Meta:
+        model = ServicePartKit
+        fields = [
+            "id",
+            "service_item",
+            "service_item_name",
+            "part",
+            "part_name",
+            "part_code",
+            "quantity",
+            "is_optional",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+
+        service_item = attrs.get(
+            "service_item",
+            getattr(self.instance, "service_item", None),
+        )
+
+        part = attrs.get(
+            "part",
+            getattr(self.instance, "part", None),
+        )
+
+        if service_item and not service_item.is_active:
+            raise serializers.ValidationError(
+                {"service_item": "Selected service item is inactive."}
+            )
+
+        if part and not part.is_active:
+            raise serializers.ValidationError(
+                {"part": "Selected part is inactive."}
+            )
+
+        if service_item and part:
+
+            existing_kits = ServicePartKit.objects.filter(
+                service_item=service_item,
+                part=part,
+                is_deleted=False,
+            )
+
+            if self.instance:
+                existing_kits = existing_kits.exclude(
+                    pk=self.instance.pk
+                )
+
+            if existing_kits.exists():
+                raise serializers.ValidationError(
+                    {
+                        "part": (
+                            "This part is already added "
+                            "to the selected service item."
+                        )
+                    }
+                )
+
+        return attrs
+
+class ServicePackageSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = ServicePackage
+        fields = [
+            "id",
+            "name",
+            "description",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_name(self, value):
+        queryset = ServicePackage.objects.filter(
+            name__iexact=value,
+            is_deleted=False,
+        )
+
+        if self.instance:
+            queryset = queryset.exclude(pk=self.instance.pk)
+
+        if queryset.exists():
+            raise serializers.ValidationError(
+                "A service package with this name already exists."
+            )
+
+        return value
+
+class ServicePackageItemSerializer(serializers.ModelSerializer):
+
+    service_package_name = serializers.CharField(
+        source="service_package.name",
+        read_only=True,
+    )
+
+    service_item_name = serializers.CharField(
+        source="service_item.name",
+        read_only=True,
+    )
+
+    class Meta:
+        model = ServicePackageItem
+        fields = [
+            "id",
+            "service_package",
+            "service_package_name",
+            "service_item",
+            "service_item_name",
+            "quantity",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+        service_package = attrs.get(
+            "service_package",
+            getattr(self.instance, "service_package", None),
+        )
+
+        service_item = attrs.get(
+            "service_item",
+            getattr(self.instance, "service_item", None),
+        )
+
+        if service_package and not service_package.is_active:
+            raise serializers.ValidationError({
+                "service_package": "Selected service package is inactive."
+            })
+
+        if service_item and not service_item.is_active:
+            raise serializers.ValidationError({
+                "service_item": "Selected service item is inactive."
+            })
+
+        if service_package and service_item:
+            existing_items = ServicePackageItem.objects.filter(
+                service_package=service_package,
+                service_item=service_item,
+                is_deleted=False,
+            )
+
+            if self.instance:
+                existing_items = existing_items.exclude(
+                    pk=self.instance.pk
+                )
+
+            if existing_items.exists():
+                raise serializers.ValidationError({
+                    "service_item": (
+                        "This service item is already included "
+                        "in the selected package."
+                    )
+                })
+
+        return attrs
