@@ -17,6 +17,7 @@ from .models import (
     ServicePartKit,
     ServicePackage,
     ServicePackageItem,
+    Vehicle,
 
 )
 from .serializers import (
@@ -34,6 +35,7 @@ from .serializers import (
     ServicePartKitSerializer,
     ServicePackageSerializer,
     ServicePackageItemSerializer,
+    VehicleSerializer,
 )
 from .audit import record_audit_log
 from rest_framework.exceptions import ValidationError,PermissionDenied
@@ -81,16 +83,77 @@ class CustomerListCreateView(generics.ListCreateAPIView):
     serializer_class = CustomerSerializer
     permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
 
-    queryset = Customer.objects.all().order_by("-created_at")
+    queryset = Customer.objects.filter(
+        is_deleted=False
+    ).order_by("-created_at")
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
 
 
 class CustomerDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = CustomerSerializer
     permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
 
-    queryset = Customer.objects.all()
+    queryset = Customer.objects.filter(
+        is_deleted=False
+    )
+
+class CustomerDeleteView(generics.DestroyAPIView):
+    serializer_class = CustomerSerializer
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    queryset = Customer.objects.filter(
+        is_deleted=False
+    )
+
+    def perform_destroy(self, instance):
+        instance.is_deleted = True
+        instance.is_active = False
+        instance.save(update_fields=["is_deleted", "is_active", "updated_at"])
+class VehicleListCreateView(generics.ListCreateAPIView):
+    serializer_class = VehicleSerializer
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    queryset = Vehicle.objects.filter(
+        is_deleted=False
+    ).select_related(
+        "customer",
+        "vehicle_model",
+        "vehicle_model__make",
+    ).order_by("registration_number")
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
 
 
+class VehicleDetailView(generics.RetrieveUpdateAPIView):
+    serializer_class = VehicleSerializer
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    queryset = Vehicle.objects.filter(
+        is_deleted=False
+    ).select_related(
+        "customer",
+        "vehicle_model",
+        "vehicle_model__make",
+    )
+
+
+class VehicleDeleteView(generics.DestroyAPIView):
+    serializer_class = VehicleSerializer
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    queryset = Vehicle.objects.filter(
+        is_deleted=False
+    )
+
+    def perform_destroy(self, instance):
+        instance.is_deleted = True
+        instance.is_active = False
+        instance.save(
+            update_fields=["is_deleted", "is_active", "updated_at"]
+        )
 
 class ServiceCategoryListCreateView(generics.ListCreateAPIView):
 

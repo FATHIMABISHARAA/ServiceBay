@@ -162,6 +162,21 @@ class Customer(models.Model):
     address = models.TextField(
         blank=True,
     )
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_customers",
+    )
 
     created_at = models.DateTimeField(
         auto_now_add=True,
@@ -718,7 +733,69 @@ class VehicleModel(models.Model):
     def __str__(self):
         return f"{self.make.name} - {self.name}"
 
+class Vehicle(models.Model):
 
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.PROTECT,
+        related_name="vehicles",
+    )
+
+    vehicle_model = models.ForeignKey(
+        VehicleModel,
+        on_delete=models.PROTECT,
+        related_name="vehicles",
+    )
+
+    registration_number = models.CharField(
+        max_length=20,
+        db_index=True,
+    )
+
+    is_active = models.BooleanField(
+        default=True,
+    )
+
+    is_deleted = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_vehicles",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["registration_number"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["registration_number"],
+                condition=models.Q(is_deleted=False),
+                name="unique_active_vehicle_registration",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        self.registration_number = (
+            self.registration_number.upper()
+            .replace(" ", "")
+            .replace("-", "")
+        )
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.registration_number
 
 class ComplaintCategory(models.Model):
 

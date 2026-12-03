@@ -16,6 +16,7 @@ from .models import (
     ServicePartKit,
     ServicePackage,
     ServicePackageItem,
+    Vehicle,
 
 )
 from django.db import transaction
@@ -86,7 +87,6 @@ class AuditLogSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
-
 class CustomerSerializer(serializers.ModelSerializer):
 
     class Meta:
@@ -99,6 +99,7 @@ class CustomerSerializer(serializers.ModelSerializer):
             "alternate_phone",
             "email",
             "address",
+            "is_active",
             "created_at",
             "updated_at",
         ]
@@ -110,7 +111,61 @@ class CustomerSerializer(serializers.ModelSerializer):
         ]
 
 
+class VehicleSerializer(serializers.ModelSerializer):
 
+    customer_name = serializers.CharField(
+        source="customer.name",
+        read_only=True,
+    )
+
+    customer_phone = serializers.CharField(
+        source="customer.phone",
+        read_only=True,
+    )
+
+    vehicle_model_name = serializers.CharField(
+        source="vehicle_model.name",
+        read_only=True,
+    )
+
+    make_name = serializers.CharField(
+        source="vehicle_model.make.name",
+        read_only=True,
+    )
+
+    vehicle_segment = serializers.CharField(
+        source="vehicle_model.vehicle_segment",
+        read_only=True,
+    )
+
+    class Meta:
+        model = Vehicle
+
+        fields = [
+            "id",
+            "customer",
+            "customer_name",
+            "customer_phone",
+            "vehicle_model",
+            "vehicle_model_name",
+            "make_name",
+            "vehicle_segment",
+            "registration_number",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "customer_name",
+            "customer_phone",
+            "vehicle_model_name",
+            "make_name",
+            "vehicle_segment",
+            "created_at",
+            "updated_at",
+        ]
 class ServiceCategorySerializer(serializers.ModelSerializer):
 
     class Meta:

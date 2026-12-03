@@ -9,6 +9,8 @@ from .models import (
     WorkshopSettings,
     AuditLog,
     Customer,
+    Vehicle,
+
     ServiceCategory,
     ServiceItem,
     ServiceItemPrice,
@@ -404,23 +406,54 @@ class CustomerAPITests(APITestCase):
 
         self.assertEqual(self.customer.name, "Updated Customer")
 
-    def test_customer_cannot_be_deleted_through_api(self):
+    def test_admin_can_soft_delete_customer(self):
         self.client.force_authenticate(user=self.admin)
 
         response = self.client.delete(
-            f"{self.url}{self.customer.id}/"
+            f"{self.url}{self.customer.id}/delete/"
         )
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_405_METHOD_NOT_ALLOWED,
+            status.HTTP_204_NO_CONTENT,
         )
 
-        self.assertTrue(
-            Customer.objects.filter(id=self.customer.id).exists()
+        self.customer.refresh_from_db()
+
+        self.assertTrue(self.customer.is_deleted)
+        self.assertFalse(self.customer.is_active)
+
+
+    def test_deleted_customer_does_not_appear_in_list(self):
+        self.customer.is_deleted = True
+        self.customer.is_active = False
+        self.customer.save()
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 0)
+    def test_customer_creator_is_recorded(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            {
+                "name": "Creator Test Customer",
+                "phone": "9000011111",
+            },
+            format="json",
         )
 
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
+        customer = Customer.objects.get(
+            name="Creator Test Customer"
+        )
+
+        self.assertEqual(customer.created_by, self.admin)
 class ServiceItemAPITests(APITestCase):
 
     def setUp(self):
@@ -1891,3 +1924,48 @@ class ServicePackageItemAPITests(APITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class VehicleAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="vehicleadmin",
+            password="AdminPassword123!",
+            role="ADMIN",
+        )
+
+        self.advisor = User.objects.create_user(
+            username="vehicleadvisor",
+            password="AdvisorPassword123!",
+            role="ADVISOR",
+        )
+
+        self.technician = User.objects.create_user(
+            username="vehicletechnician",
+            password="TechnicianPassword123!",
+            role="TECHNICIAN",
+        )
+
+        self.url = "/api/workshop/vehicles/"
+
+        self.customer = Customer.objects.create(
+            name="Vehicle Test Customer",
+            phone="9876500001",
+        )
+
+        self.make = VehicleMake.objects.create(
+            name="Maruti Suzuki",
+        )
+
+        self.vehicle_model = VehicleModel.objects.create(
+            make=self.make,
+            name="Swift",
+            vehicle_segment="HATCHBACK",
+        )
+
+        self.vehicle = Vehicle.objects.create(
+            customer=self.customer,
+            vehicle_model=self.vehicle_model,
+            registration_number="KL 10 AB 1234",
+        )

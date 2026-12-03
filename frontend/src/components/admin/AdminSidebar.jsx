@@ -56,6 +56,12 @@ const menuItems = [
     path: '/admin/service-part-kits',
   },
   {
+  label: 'Service Packages',
+  icon: Package,
+  path: '/admin/service-packages',
+ },
+
+  {
   label: 'Vehicle Makes & Models',
   icon: CarFront,
   path: '/admin/vehicle-makes-models',

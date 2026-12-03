@@ -25,7 +25,7 @@ import Parts from './pages/admin/Parts'
 import VehicleMakesModels from './pages/admin/VehicleMakesModels'
 import ComplaintManagement from './pages/admin/ComplaintManagement'
 import ServicePartKits from './pages/admin/ServicePartKits'
-
+import ServicePackages from './pages/admin/ServicePackages'
 
 function RoleDashboardRedirect() {
   const { user, loading } = useAuth()
@@ -98,6 +98,10 @@ function App() {
               <Route
                 path="/admin/service-part-kits"
                 element={<ServicePartKits />}
+              />
+              <Route
+                path="/admin/service-packages"
+                element={<ServicePackages />}
               />
               <Route
                 path="/admin/permissions"

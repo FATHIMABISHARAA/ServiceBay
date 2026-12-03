@@ -11,6 +11,8 @@ from .models import (
     ServicePartKit,
     ServicePackage,
     ServicePackageItem,
+    Customer,
+    Vehicle,
 )
 
 @admin.register(AuditLog)
@@ -197,4 +199,26 @@ class ServicePackageItemAdmin(admin.ModelAdmin):
     search_fields = (
         "service_package__name",
         "service_item__name",
+    )
+
+@admin.register(Vehicle)
+class VehicleAdmin(admin.ModelAdmin):
+    list_display = (
+        "registration_number",
+        "customer",
+        "vehicle_model",
+        "is_active",
+        "is_deleted",
+    )
+
+    list_filter = (
+        "is_active",
+        "is_deleted",
+    )
+
+    search_fields = (
+        "registration_number",
+        "customer__name",
+        "customer__phone",
+        "vehicle_model__name",
     )

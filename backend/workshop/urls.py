@@ -3,8 +3,6 @@ from django.urls import path
 from .views import (
     WorkshopSettingsView,
     AuditLogListView,
-    CustomerListCreateView,
-    CustomerDetailView,
     ServiceCategoryListCreateView,
     ServiceCategoryDetailView,
     ServiceCategoryDeleteView,
@@ -38,16 +36,57 @@ from .views import (
     ServicePackageItemListCreateView,
     ServicePackageItemDetailView,
     ServicePackageItemDeleteView,
+    CustomerListCreateView,
+    CustomerDetailView,
+    CustomerDeleteView,
+    VehicleListCreateView,
+    VehicleDetailView,
+    VehicleDeleteView,
 )
 
 urlpatterns = [
     path("settings/", WorkshopSettingsView.as_view(), name="workshop-settings"),
     path("audit-logs/", AuditLogListView.as_view(), name="audit-logs"),
 
-    path("customers/", CustomerListCreateView.as_view(), name="customer-list-create"),
-    path("customers/<int:pk>/", CustomerDetailView.as_view(), name="customer-detail"),
+        # Customers
+    path(
+        "customers/",
+        CustomerListCreateView.as_view(),
+        name="customer-list-create",
+    ),
 
-        # Service Categories
+    path(
+        "customers/<int:pk>/",
+        CustomerDetailView.as_view(),
+        name="customer-detail",
+    ),
+
+    path(
+        "customers/<int:pk>/delete/",
+        CustomerDeleteView.as_view(),
+        name="customer-delete",
+    ),
+
+    # Vehicles
+    path(
+        "vehicles/",
+        VehicleListCreateView.as_view(),
+        name="vehicle-list-create",
+    ),
+
+    path(
+        "vehicles/<int:pk>/",
+        VehicleDetailView.as_view(),
+        name="vehicle-detail",
+    ),
+
+    path(
+        "vehicles/<int:pk>/delete/",
+        VehicleDeleteView.as_view(),
+        name="vehicle-delete",
+    ),
+
+            # Service Categories
     path(
         "service-categories/",
         ServiceCategoryListCreateView.as_view(),
