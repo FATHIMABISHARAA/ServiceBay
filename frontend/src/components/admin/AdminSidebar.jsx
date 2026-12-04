@@ -11,6 +11,11 @@ import {
   Package,
   CarFront,
   MessageSquare,
+  Car ,
+   
+
+  
+
 } from 'lucide-react'
 
 const menuItems = [
@@ -24,6 +29,11 @@ const menuItems = [
     label: 'Staff Management',
     icon: Users,
     path: '/admin/staff',
+  },
+  {
+  label: 'Customer Management',
+  icon: Users,
+  path: '/admin/customers',
   },
   {
     label: 'Roles & Permissions',
@@ -67,6 +77,11 @@ const menuItems = [
   path: '/admin/vehicle-makes-models',
   },
   {
+  label: 'Vehicle Management',
+  icon: Car,
+  path: '/admin/vehicles',
+},
+  {
   label: 'Complaint Management',
   icon: MessageSquare,
   path: '/admin/complaints',
@@ -76,6 +91,11 @@ const menuItems = [
     icon: ClipboardList,
     path: '/admin/audit-logs',
   },
+  {
+  label: 'Vehicle Receiving',
+  icon: ClipboardList,
+  path: '/advisor/job-cards',
+},
 ]
 
 export default function AdminSidebar() {

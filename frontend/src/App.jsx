@@ -26,6 +26,10 @@ import VehicleMakesModels from './pages/admin/VehicleMakesModels'
 import ComplaintManagement from './pages/admin/ComplaintManagement'
 import ServicePartKits from './pages/admin/ServicePartKits'
 import ServicePackages from './pages/admin/ServicePackages'
+import CustomerManagement from './pages/admin/CustomerManagement'
+import VehicleManagement from './pages/admin/VehicleManagement'
+
+import JobCardManagement from './pages/advisor/JobCardManagement'
 
 function RoleDashboardRedirect() {
   const { user, loading } = useAuth()
@@ -76,6 +80,10 @@ function App() {
                 element={<StaffManagement />}
               />
               <Route
+                path="/admin/customers"
+                element={<CustomerManagement />}
+              />
+              <Route
                 path="/admin/service-categories"
                 element={<ServiceCategories />}
               />
@@ -90,6 +98,10 @@ function App() {
               <Route
                 path="/admin/vehicle-makes-models"
                 element={<VehicleMakesModels />}
+              />
+              <Route
+                path="/admin/vehicles"
+                element={<VehicleManagement />}
               />
               <Route
                 path="/admin/complaints"
@@ -132,8 +144,16 @@ function App() {
                 />
               }
             />
-          </Route>
 
+            
+          </Route>
+          {/* admin and advisor routes */}
+          <Route element={<ProtectedRoute allowedRoles={['ADMIN', 'ADVISOR']} />}>
+            <Route
+              path="/advisor/job-cards"
+              element={<JobCardManagement />}
+            />
+          </Route>
           {/* Technician routes */}
           <Route element={<ProtectedRoute allowedRoles={['TECHNICIAN']} />}>
             <Route

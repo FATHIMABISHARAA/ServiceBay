@@ -4,8 +4,9 @@ from django.db import models
 
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.conf import settings
-
-
+import uuid
+from django.utils import timezone
+from django.core.validators import MinValueValidator, MaxValueValidator
 class WorkshopSettings(models.Model):
 
     workshop_name = models.CharField(
@@ -955,3 +956,183 @@ class ComplaintServiceMap(models.Model):
             f"{self.complaint_item.name} - "
             f"{self.service_item.name}"
         )
+
+
+class JobCard(models.Model):
+
+    class Status(models.TextChoices):
+        RECEIVED = "RECEIVED", "Received"
+        WORKSHEET = "WORKSHEET", "Worksheet"
+        ESTIMATE = "ESTIMATE", "Estimate"
+        COMPLETED = "COMPLETED", "Completed"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    job_card_number = models.CharField(
+        max_length=30,
+        unique=True,
+    )
+
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.PROTECT,
+        related_name="job_cards",
+    )
+
+    vehicle = models.ForeignKey(
+        Vehicle,
+        on_delete=models.PROTECT,
+        related_name="job_cards",
+    )
+
+    odometer_reading = models.PositiveIntegerField(
+        validators=[MinValueValidator(0)],
+    )
+    fuel_level_percent = models.PositiveSmallIntegerField(
+    default=0,
+    validators=[
+        MinValueValidator(0),
+        MaxValueValidator(100),
+    ],
+)
+    accessory_checklist = models.JSONField(
+    default=dict,
+    blank=True,
+)
+    signature = models.ImageField(
+    upload_to="job_cards/signatures/",
+    null=True,
+    blank=True,
+)
+
+    received_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    expected_delivery_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.RECEIVED,
+    )
+
+    advisor_notes = models.TextField(
+        blank=True,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_job_cards",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        ordering = ["-received_at"]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if self.customer_id and self.vehicle_id:
+            if self.vehicle.customer_id != self.customer_id:
+                raise ValidationError({
+                    "vehicle": "This vehicle does not belong to the selected customer."
+                })
+
+        if self.vehicle_id and not self.vehicle.is_active:
+            raise ValidationError({
+                "vehicle": "Cannot create a job card for an inactive vehicle."
+            })
+
+        if self.customer_id and not self.customer.is_active:
+            raise ValidationError({
+                "customer": "Cannot create a job card for an inactive customer."
+            })
+        
+    def save(self, *args, **kwargs):
+        if not self.job_card_number:
+            date_part = timezone.localdate().strftime("%Y%m%d")
+            unique_part = uuid.uuid4().hex[:8].upper()
+
+            self.job_card_number = (
+                f"JC-{date_part}-{unique_part}"
+            )
+
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.job_card_number
+    
+class JobPhoto(models.Model):
+
+    class PhotoType(models.TextChoices):
+        FRONT = "FRONT", "Front"
+        REAR = "REAR", "Rear"
+        LEFT = "LEFT", "Left Side"
+        RIGHT = "RIGHT", "Right Side"
+        DAMAGE = "DAMAGE", "Damage"
+
+    job_card = models.ForeignKey(
+        JobCard,
+        on_delete=models.CASCADE,
+        related_name="photos",
+    )
+
+    photo = models.ImageField(
+        upload_to="job_cards/photos/",
+    )
+
+    photo_type = models.CharField(
+        max_length=20,
+        choices=PhotoType.choices,
+    )
+
+    caption = models.CharField(
+        max_length=255,
+        blank=True,
+    )
+
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="uploaded_job_photos",
+    )
+
+    uploaded_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    class Meta:
+        ordering = ["uploaded_at"]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["job_card", "photo_type"],
+                condition=models.Q(
+                    photo_type__in=[
+                        "FRONT",
+                        "REAR",
+                        "LEFT",
+                        "RIGHT",
+                    ]
+                ),
+                name="unique_required_job_photo_angle",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.job_card.job_card_number} - {self.photo_type}"

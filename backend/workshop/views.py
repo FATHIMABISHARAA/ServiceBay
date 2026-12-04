@@ -18,6 +18,8 @@ from .models import (
     ServicePackage,
     ServicePackageItem,
     Vehicle,
+    JobCard,
+    JobPhoto,
 
 )
 from .serializers import (
@@ -36,10 +38,13 @@ from .serializers import (
     ServicePackageSerializer,
     ServicePackageItemSerializer,
     VehicleSerializer,
+    JobCardSerializer,
+    JobPhotoSerializer,
 )
 from .audit import record_audit_log
 from rest_framework.exceptions import ValidationError,PermissionDenied
-
+from django.shortcuts import get_object_or_404
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 class WorkshopSettingsView(generics.RetrieveUpdateAPIView):
     serializer_class = WorkshopSettingsSerializer
@@ -907,4 +912,60 @@ class ServicePackageItemDeleteView(generics.DestroyAPIView):
         instance.is_active = False
         instance.save(
             update_fields=["is_deleted", "is_active", "updated_at"]
+        )
+
+
+class JobCardListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = JobCardSerializer
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    queryset = JobCard.objects.select_related(
+        "customer",
+        "vehicle",
+        "vehicle__vehicle_model",
+        "vehicle__vehicle_model__make",
+        "created_by",
+    ).order_by("-received_at")
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+class JobCardDetailView(generics.RetrieveUpdateAPIView):
+
+    serializer_class = JobCardSerializer
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    queryset = JobCard.objects.select_related(
+        "customer",
+        "vehicle",
+        "vehicle__vehicle_model",
+        "vehicle__vehicle_model__make",
+        "created_by",
+    )
+class JobPhotoListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = JobPhotoSerializer
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get_job_card(self):
+        return get_object_or_404(
+            JobCard,
+            pk=self.kwargs["job_card_id"],
+        )
+
+    def get_queryset(self):
+        return JobPhoto.objects.filter(
+            job_card=self.get_job_card()
+        ).select_related(
+            "job_card",
+            "uploaded_by",
+        )
+
+    def perform_create(self, serializer):
+        serializer.save(
+            job_card=self.get_job_card(),
+            uploaded_by=self.request.user,
         )

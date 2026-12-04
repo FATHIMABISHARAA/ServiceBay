@@ -1,0 +1,967 @@
+
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Plus,
+  RefreshCw,
+  ClipboardList,
+  Search,
+  Camera,
+  Eye,
+} from 'lucide-react'
+
+import api from '../../api/axios'
+import SignaturePad from '../../components/SignaturePad'
+
+const requiredPhotoTypes = [
+  { key: 'FRONT', label: 'Front View' },
+  { key: 'REAR', label: 'Rear View' },
+  { key: 'LEFT', label: 'Left Side' },
+  { key: 'RIGHT', label: 'Right Side' },
+]
+
+const initialForm = {
+  customer: '',
+  vehicle: '',
+  odometer_reading: '',
+  fuel_level_percent: 0,
+  accessory_checklist: {
+    spare_wheel: false,
+    jack: false,
+    tool_kit: false,
+    first_aid_kit: false,
+    floor_mats: false,
+  },
+  expected_delivery_at: '',
+  advisor_notes: '',
+}
+
+const initialPhotos = {
+  FRONT: null,
+  REAR: null,
+  LEFT: null,
+  RIGHT: null,
+}
+
+function JobCardManagement() {
+  const [customers, setCustomers] = useState([])
+  const [vehicles, setVehicles] = useState([])
+  const [jobCards, setJobCards] = useState([])
+
+  const [form, setForm] = useState(initialForm)
+  const [photoFiles, setPhotoFiles] = useState(initialPhotos)
+  const [photoPreviews, setPhotoPreviews] = useState({})
+  const [jobPhotos, setJobPhotos] = useState({})
+
+  const [expandedJobId, setExpandedJobId] = useState(null)
+  const [pendingJobCardId, setPendingJobCardId] = useState(null)
+
+  const [search, setSearch] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+  const [signatureData, setSignatureData] = useState('')
+
+  // Keep track of generated preview URLs for cleanup.
+  const previewUrlsRef = useRef({})
+
+  // --------------------------------------------------
+  // FETCH DATA
+  // --------------------------------------------------
+
+  const fetchData = useCallback(async () => {
+    try {
+      const [customerRes, vehicleRes, jobCardRes] = await Promise.all([
+        api.get('/workshop/customers/'),
+        api.get('/workshop/vehicles/'),
+        api.get('/workshop/job-cards/'),
+      ])
+
+      setCustomers(customerRes.data.results || customerRes.data)
+      setVehicles(vehicleRes.data.results || vehicleRes.data)
+      setJobCards(jobCardRes.data.results || jobCardRes.data)
+      setError('')
+    } catch (err) {
+      console.error(
+        'Fetch job card data failed:',
+        err.response?.data || err
+      )
+
+      setError('Unable to load job card information.')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchData()
+  }, [fetchData])
+
+  // Clean up preview URLs when this component unmounts.
+  useEffect(() => {
+    return () => {
+      Object.values(previewUrlsRef.current).forEach((url) => {
+        URL.revokeObjectURL(url)
+      })
+
+      previewUrlsRef.current = {}
+    }
+  }, [])
+
+  // --------------------------------------------------
+  // DERIVED DATA
+  // --------------------------------------------------
+
+  const customerVehicles = vehicles.filter(
+    (vehicle) => String(vehicle.customer) === String(form.customer)
+  )
+
+  const filteredJobCards = jobCards.filter((job) => {
+    const query = search.toLowerCase()
+
+    return (
+      job.job_card_number?.toLowerCase().includes(query) ||
+      job.customer_name?.toLowerCase().includes(query) ||
+      job.vehicle_registration?.toLowerCase().includes(query)
+    )
+  })
+
+  const statusStyle = {
+    RECEIVED: 'bg-blue-100 text-blue-700',
+    WORKSHEET: 'bg-yellow-100 text-yellow-700',
+    ESTIMATE: 'bg-purple-100 text-purple-700',
+    COMPLETED: 'bg-green-100 text-green-700',
+    CANCELLED: 'bg-red-100 text-red-700',
+  }
+
+  // --------------------------------------------------
+  // FORM HANDLERS
+  // --------------------------------------------------
+
+  const handleChange = (e) => {
+    const { name, value } = e.target
+
+    setForm((previous) => ({
+      ...previous,
+      [name]: value,
+      ...(name === 'customer' ? { vehicle: '' } : {}),
+    }))
+  }
+
+  const handlePhotoChange = (type, file) => {
+    // Revoke the previous preview URL for this photo.
+    const previousUrl = previewUrlsRef.current[type]
+
+    if (previousUrl) {
+      URL.revokeObjectURL(previousUrl)
+      delete previewUrlsRef.current[type]
+    }
+
+    const previewUrl = file ? URL.createObjectURL(file) : null
+
+    if (previewUrl) {
+      previewUrlsRef.current[type] = previewUrl
+    }
+
+    setPhotoFiles((previous) => ({
+      ...previous,
+      [type]: file,
+    }))
+
+    setPhotoPreviews((previous) => ({
+      ...previous,
+      [type]: previewUrl,
+    }))
+  }
+
+  // --------------------------------------------------
+  // PHOTO UPLOAD
+  // --------------------------------------------------
+
+  
+  const uploadJobPhotos = async (jobCardId) => {
+    for (const item of requiredPhotoTypes) {
+        const file = photoFiles[item.key]
+
+        if (!file) {
+        throw new Error(`Please select ${item.label}.`)
+        }
+
+        const data = new FormData()
+        data.append('photo', file)
+        data.append('photo_type', item.key)
+        data.append('caption', item.label)
+
+        try {
+        await api.post(
+            `/workshop/job-cards/${jobCardId}/photos/`,
+            data
+        )
+        } catch (error) {
+        throw new Error(
+            `Failed to upload ${item.label}: ${
+            JSON.stringify(error.response?.data || error.message)
+            }`
+        )
+        }
+    }
+    }
+
+
+  // --------------------------------------------------
+  // SIGNATURE UPLOAD
+  // --------------------------------------------------
+
+  const uploadJobCardSignature = async (jobCardId) => {
+    if (!signatureData) {
+      throw new Error('Customer signature is required.')
+    }
+
+    const response = await fetch(signatureData)
+    const blob = await response.blob()
+
+    const data = new FormData()
+
+    data.append(
+      'signature',
+      blob,
+      'customer-signature.png'
+    )
+
+    try {
+      await api.patch(
+        `/workshop/job-cards/${jobCardId}/`,
+        data
+      )
+    } catch (err) {
+      console.error(
+        'Signature upload failed:',
+        err.response?.data || err
+      )
+
+      throw new Error(
+        `Signature upload failed: ${JSON.stringify(
+          err.response?.data || err.message
+        )}`
+      )
+    }
+  }
+
+  // --------------------------------------------------
+  // RESET FORM
+  // --------------------------------------------------
+
+  const resetForm = () => {
+    Object.values(previewUrlsRef.current).forEach((url) => {
+      URL.revokeObjectURL(url)
+    })
+
+    previewUrlsRef.current = {}
+
+    setForm(initialForm)
+    setPhotoFiles(initialPhotos)
+    setPhotoPreviews({})
+    setSignatureData('')
+    setPendingJobCardId(null)
+  }
+
+  // --------------------------------------------------
+  // CREATE JOB CARD AND UPLOAD FILES
+  // --------------------------------------------------
+
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+
+    // Keep the ID in a local variable so catch can access it
+    // even before React updates pendingJobCardId.
+    let jobCardId = pendingJobCardId
+
+    setSaving(true)
+    setError('')
+    setSuccess('')
+
+    try {
+      // Validate photos before creating a new job card.
+      if (!jobCardId) {
+        const missingPhoto = requiredPhotoTypes.find(
+          (item) => !(photoFiles[item.key] instanceof File)
+        )
+
+        if (missingPhoto) {
+          throw new Error(
+            `Please select the ${missingPhoto.label} photo.`
+          )
+        }
+      }
+
+      // Signature is required for both new and retry submissions.
+      if (!signatureData) {
+        throw new Error('Please capture the customer signature.')
+      }
+
+      // Create the job card only if it does not already exist.
+      if (!jobCardId) {
+        const payload = {
+          ...form,
+          odometer_reading: Number(form.odometer_reading),
+          fuel_level_percent: Number(form.fuel_level_percent),
+          expected_delivery_at: form.expected_delivery_at
+            ? new Date(form.expected_delivery_at).toISOString()
+            : null,
+        }
+
+        const response = await api.post(
+          '/workshop/job-cards/',
+          payload
+        )
+
+        jobCardId = response.data.id
+        setPendingJobCardId(jobCardId)
+      }
+
+      // Upload any missing vehicle photos.
+      await uploadJobPhotos(jobCardId)
+
+      // Upload the customer signature.
+      await uploadJobCardSignature(jobCardId)
+
+      setSuccess(
+        `Job card ${jobCardId} saved with all four vehicle photos and customer signature.`
+      )
+
+      resetForm()
+      await fetchData()
+    } catch (err) {
+      console.error('Job card submission failed:', err)
+
+      const message = err.message || 'Unable to create job card.'
+
+      if (jobCardId) {
+        setPendingJobCardId(jobCardId)
+
+        setError(
+          `Job card ID ${jobCardId} has already been created. Upload failed: ${message}. Submit again to retry.`
+        )
+      } else {
+        setError(message)
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // --------------------------------------------------
+  // VIEW JOB CARD PHOTOS
+  // --------------------------------------------------
+
+  const handleViewPhotos = async (jobId) => {
+    if (expandedJobId === jobId) {
+      setExpandedJobId(null)
+      return
+    }
+
+    setExpandedJobId(jobId)
+
+    if (jobPhotos[jobId]) {
+      return
+    }
+
+    try {
+      const response = await api.get(
+        `/workshop/job-cards/${jobId}/photos/`
+      )
+
+      setJobPhotos((previous) => ({
+        ...previous,
+        [jobId]: response.data.results || response.data,
+      }))
+    } catch (err) {
+      console.error('Unable to load job photos:', err.response?.data || err)
+
+      setError(
+        `Unable to load photos for job card ${jobId}.`
+      )
+    }
+  }
+
+  const getPhotoUrl = (url) => {
+    if (!url) return ''
+
+    if (url.startsWith('http')) {
+      return url
+    }
+
+    return `${window.location.origin}${url}`
+  }
+
+  // --------------------------------------------------
+  // REFRESH
+  // --------------------------------------------------
+
+  const handleRefresh = () => {
+    setLoading(true)
+    fetchData()
+  }
+
+  // --------------------------------------------------
+  // UI
+  // --------------------------------------------------
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+
+      {/* PAGE HEADER */}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-800">
+            Vehicle Receiving
+          </h1>
+
+          <p className="mt-1 text-sm text-gray-500">
+            Register incoming vehicles and create job cards.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleRefresh}
+          disabled={loading}
+          className="flex items-center gap-2 rounded-lg border px-4 py-2 text-sm hover:bg-gray-50 disabled:opacity-50"
+        >
+          <RefreshCw size={16} />
+          Refresh
+        </button>
+      </div>
+
+      {/* ERROR MESSAGE */}
+
+      {error && (
+        <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
+
+      {/* SUCCESS MESSAGE */}
+
+      {success && (
+        <div className="rounded-lg bg-green-50 p-3 text-sm text-green-700">
+          {success}
+        </div>
+      )}
+
+      {/* CREATE JOB CARD */}
+
+      <div className="rounded-xl border bg-white p-5 shadow-sm">
+
+        <div className="mb-5 flex items-center gap-2">
+          <Plus size={20} className="text-blue-600" />
+
+          <h2 className="text-lg font-semibold text-gray-800">
+            Create Job Card
+          </h2>
+        </div>
+
+        {/* PENDING JOB CARD MESSAGE */}
+
+        {pendingJobCardId && (
+          <div className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+            Job card ID {pendingJobCardId} has already been created.
+            Submit again to retry uploading missing photos and the
+            signature. A duplicate job card will not be created.
+          </div>
+        )}
+
+        <form
+          onSubmit={handleSubmit}
+          className="space-y-5"
+        >
+
+          {/* CUSTOMER AND VEHICLE */}
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700">
+                Customer *
+              </label>
+
+              <select
+                name="customer"
+                value={form.customer}
+                onChange={handleChange}
+                required
+                disabled={Boolean(pendingJobCardId)}
+                className="w-full rounded-lg border px-3 py-2"
+              >
+                <option value="">Select customer</option>
+
+                {customers
+                  .filter((customer) => customer.is_active)
+                  .map((customer) => (
+                    <option
+                      key={customer.id}
+                      value={customer.id}
+                    >
+                      {customer.name} - {customer.phone}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700">
+                Vehicle *
+              </label>
+
+              <select
+                name="vehicle"
+                value={form.vehicle}
+                onChange={handleChange}
+                required
+                disabled={
+                  !form.customer || Boolean(pendingJobCardId)
+                }
+                className="w-full rounded-lg border px-3 py-2 disabled:bg-gray-100"
+              >
+                <option value="">Select vehicle</option>
+
+                {customerVehicles
+                  .filter((vehicle) => vehicle.is_active)
+                  .map((vehicle) => (
+                    <option
+                      key={vehicle.id}
+                      value={vehicle.id}
+                    >
+                      {vehicle.registration_number} - {vehicle.vehicle_model_name}
+                    </option>
+                  ))}
+              </select>
+
+              {form.customer && customerVehicles.length === 0 && (
+                <p className="mt-1 text-xs text-amber-600">
+                  No vehicles found for this customer.
+                </p>
+              )}
+            </div>
+
+            {/* ODOMETER */}
+
+            <div>
+              <label className="mb-1 block text-sm font-medium text-gray-700">
+                Odometer Reading (km) *
+              </label>
+
+              <input
+                type="number"
+                name="odometer_reading"
+                min="0"
+                value={form.odometer_reading}
+                onChange={handleChange}
+                required
+                disabled={Boolean(pendingJobCardId)}
+                className="w-full rounded-lg border px-3 py-2"
+                placeholder="Enter current kilometer reading"
+              />
+            </div>
+
+            {/* FUEL LEVEL */}
+
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <label className="text-sm font-medium text-gray-700">
+                  Fuel Level
+                </label>
+
+                <span className="rounded-lg bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
+                  {form.fuel_level_percent}%
+                </span>
+              </div>
+
+              <input
+                type="range"
+                name="fuel_level_percent"
+                min="0"
+                max="100"
+                step="10"
+                value={form.fuel_level_percent}
+                onChange={handleChange}
+                disabled={Boolean(pendingJobCardId)}
+                className="w-full cursor-pointer accent-blue-600"
+              />
+
+              <div className="flex justify-between text-xs text-gray-500">
+                <span>0% (Empty)</span>
+                <span>50%</span>
+                <span>100% (Full)</span>
+              </div>
+            </div>
+
+          </div>
+
+          {/* VEHICLE ACCESSORIES */}
+
+          <div>
+            <label className="mb-3 block text-sm font-medium text-gray-700">
+              Vehicle Accessories
+            </label>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {[
+                { key: 'spare_wheel', label: 'Spare Wheel' },
+                { key: 'jack', label: 'Jack' },
+                { key: 'tool_kit', label: 'Tool Kit' },
+                { key: 'first_aid_kit', label: 'First Aid Kit' },
+                { key: 'floor_mats', label: 'Floor Mats' },
+              ].map((item) => (
+                <label
+                  key={item.key}
+                  className="flex items-center gap-3 rounded-lg border p-3 text-sm text-gray-700"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(
+                      form.accessory_checklist[item.key]
+                    )}
+                    disabled={Boolean(pendingJobCardId)}
+                    onChange={(e) =>
+                      setForm((previous) => ({
+                        ...previous,
+                        accessory_checklist: {
+                          ...previous.accessory_checklist,
+                          [item.key]: e.target.checked,
+                        },
+                      }))
+                    }
+                    className="h-4 w-4 accent-blue-600"
+                  />
+
+                  {item.label}
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* EXPECTED DELIVERY */}
+
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">
+              Expected Delivery
+            </label>
+
+            <input
+              type="datetime-local"
+              name="expected_delivery_at"
+              value={form.expected_delivery_at}
+              onChange={handleChange}
+              disabled={Boolean(pendingJobCardId)}
+              className="w-full rounded-lg border px-3 py-2"
+            />
+          </div>
+
+          {/* VEHICLE PHOTOS */}
+
+          <div>
+            <div className="mb-3 flex items-center gap-2">
+              <Camera size={18} className="text-blue-600" />
+
+              <h3 className="font-semibold text-gray-800">
+                Vehicle Photos *
+              </h3>
+            </div>
+
+            <p className="mb-3 text-xs text-gray-500">
+              Select all four vehicle angles. Each photo is required.
+            </p>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+
+              {requiredPhotoTypes.map((item) => (
+                <div
+                  key={item.key}
+                  className="rounded-lg border p-3"
+                >
+                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                    {item.label} *
+                  </label>
+
+                  {photoPreviews[item.key] ? (
+                    <img
+                      src={photoPreviews[item.key]}
+                      alt={item.label}
+                      className="mb-3 h-40 w-full rounded-lg object-cover"
+                    />
+                  ) : (
+                    <div className="mb-3 flex h-40 items-center justify-center rounded-lg bg-gray-50 text-gray-400">
+                      <Camera size={32} />
+                    </div>
+                  )}
+
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    disabled={saving}
+                    onChange={(e) =>
+                      handlePhotoChange(
+                        item.key,
+                        e.target.files?.[0] || null
+                      )
+                    }
+                    className="w-full text-sm"
+                  />
+
+                  <p className="mt-2 text-xs text-gray-500">
+                    {photoFiles[item.key]?.name || 'No photo selected'}
+                  </p>
+                </div>
+              ))}
+
+            </div>
+
+            <p className="mt-3 text-sm text-gray-600">
+              Photos selected:{' '}
+              {
+                requiredPhotoTypes.filter(
+                  (item) => photoFiles[item.key] instanceof File
+                ).length
+              } / 4
+            </p>
+          </div>
+
+          {/* CUSTOMER SIGNATURE */}
+
+          <div>
+            <div className="mb-3 flex items-center gap-2">
+              <ClipboardList size={18} className="text-blue-600" />
+
+              <h3 className="font-semibold text-gray-800">
+                Customer Signature *
+              </h3>
+            </div>
+
+            <p className="mb-3 text-xs text-gray-500">
+              Ask the customer to sign below to confirm vehicle handover.
+            </p>
+
+            <SignaturePad
+              onChange={setSignatureData}
+              disabled={saving}
+            />
+          </div>
+
+          {/* ADVISOR NOTES */}
+
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">
+              Advisor Notes
+            </label>
+
+            <textarea
+              name="advisor_notes"
+              value={form.advisor_notes}
+              onChange={handleChange}
+              rows="3"
+              disabled={Boolean(pendingJobCardId)}
+              className="w-full rounded-lg border px-3 py-2"
+              placeholder="Enter initial customer complaints or receiving notes"
+            />
+          </div>
+
+          {/* SUBMIT */}
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+          >
+            {saving
+              ? 'Saving...'
+              : pendingJobCardId
+                ? 'Retry Upload'
+                : 'Create Job Card & Upload Photos'}
+          </button>
+
+        </form>
+      </div>
+
+      {/* JOB CARD LIST */}
+
+      <div className="rounded-xl border bg-white p-5 shadow-sm">
+
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+
+          <div className="flex items-center gap-2">
+            <ClipboardList size={20} className="text-blue-600" />
+
+            <h2 className="text-lg font-semibold text-gray-800">
+              Job Cards
+            </h2>
+
+            <span className="rounded-full bg-gray-100 px-2 py-1 text-xs text-gray-600">
+              {filteredJobCards.length}
+            </span>
+          </div>
+
+          <div className="relative w-full md:w-72">
+            <Search
+              size={16}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+            />
+
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search job cards..."
+              className="w-full rounded-lg border py-2 pl-9 pr-3 text-sm"
+            />
+          </div>
+
+        </div>
+
+        {loading ? (
+          <p className="py-8 text-center text-sm text-gray-500">
+            Loading job cards...
+          </p>
+        ) : filteredJobCards.length === 0 ? (
+          <p className="py-8 text-center text-sm text-gray-500">
+            No job cards found.
+          </p>
+        ) : (
+
+          <div className="overflow-x-auto">
+
+            <table className="w-full min-w-[850px] text-left text-sm">
+
+              <thead className="bg-gray-50 text-gray-600">
+                <tr>
+                  <th className="px-4 py-3">Job Card</th>
+                  <th className="px-4 py-3">Customer</th>
+                  <th className="px-4 py-3">Vehicle</th>
+                  <th className="px-4 py-3">Odometer</th>
+                  <th className="px-4 py-3">Received</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Photos</th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y">
+
+                {filteredJobCards.map((job) => (
+                  <Fragment key={job.id}>
+
+                    <tr className="hover:bg-gray-50">
+
+                      <td className="px-4 py-3 font-medium text-blue-700">
+                        {job.job_card_number}
+                      </td>
+
+                      <td className="px-4 py-3">
+                        {job.customer_name}
+                      </td>
+
+                      <td className="px-4 py-3">
+                        <div>{job.vehicle_registration}</div>
+
+                        <div className="text-xs text-gray-500">
+                          {job.vehicle_model_name}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3">
+                        {Number(
+                          job.odometer_reading
+                        ).toLocaleString()} km
+                      </td>
+
+                      <td className="px-4 py-3">
+                        {job.received_at
+                          ? new Date(
+                              job.received_at
+                            ).toLocaleDateString()
+                          : '—'}
+                      </td>
+
+                      <td className="px-4 py-3">
+                        <span
+                          className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                            statusStyle[job.status] ||
+                            'bg-gray-100 text-gray-700'
+                          }`}
+                        >
+                          {job.status}
+                        </span>
+                      </td>
+
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() => handleViewPhotos(job.id)}
+                          className="flex items-center gap-1 text-blue-600 hover:text-blue-800"
+                        >
+                          <Eye size={16} />
+
+                          {expandedJobId === job.id
+                            ? 'Hide'
+                            : 'View'}
+                        </button>
+                      </td>
+
+                    </tr>
+
+                    {expandedJobId === job.id && (
+                      <tr>
+                        <td
+                          colSpan="7"
+                          className="bg-gray-50 px-4 py-4"
+                        >
+                          {!jobPhotos[job.id] ? (
+                            <p className="text-sm text-gray-500">
+                              Loading photos...
+                            </p>
+                          ) : jobPhotos[job.id].length === 0 ? (
+                            <p className="text-sm text-gray-500">
+                              No photos uploaded for this job card.
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+
+                              {jobPhotos[job.id].map((photo) => (
+                                <div key={photo.id}>
+                                  <img
+                                    src={getPhotoUrl(photo.photo)}
+                                    alt={
+                                      photo.caption ||
+                                      photo.photo_type
+                                    }
+                                    className="h-36 w-full rounded-lg object-cover"
+                                  />
+
+                                  <p className="mt-1 text-xs font-medium text-gray-700">
+                                    {photo.photo_type}
+                                  </p>
+                                </div>
+                              ))}
+
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+
+                  </Fragment>
+                ))}
+
+              </tbody>
+            </table>
+
+          </div>
+        )}
+
+      </div>
+    </div>
+  )
+}
+
+export default JobCardManagement

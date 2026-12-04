@@ -17,6 +17,9 @@ from .models import (
     ServicePackage,
     ServicePackageItem,
     Vehicle,
+    JobCard,
+    JobPhoto,
+
 
 )
 from django.db import transaction
@@ -693,6 +696,170 @@ class ServicePackageItemSerializer(serializers.ModelSerializer):
                     "service_item": (
                         "This service item is already included "
                         "in the selected package."
+                    )
+                })
+
+        return attrs
+
+
+class JobCardSerializer(serializers.ModelSerializer):
+
+    customer_name = serializers.CharField(
+        source="customer.name",
+        read_only=True,
+    )
+
+    vehicle_registration = serializers.CharField(
+        source="vehicle.registration_number",
+        read_only=True,
+    )
+
+    vehicle_model_name = serializers.CharField(
+        source="vehicle.vehicle_model.name",
+        read_only=True,
+    )
+
+    make_name = serializers.CharField(
+        source="vehicle.vehicle_model.make.name",
+        read_only=True,
+    )
+
+    vehicle_segment = serializers.CharField(
+        source="vehicle.vehicle_model.vehicle_segment",
+        read_only=True,
+    )
+
+    class Meta:
+        model = JobCard
+
+        fields = [
+            "id",
+            "job_card_number",
+            "customer",
+            "customer_name",
+            "vehicle",
+            "vehicle_registration",
+            "vehicle_model_name",
+            "make_name",
+            "vehicle_segment",
+            "odometer_reading",
+            "fuel_level_percent",
+            "accessory_checklist",
+            "signature",
+            "received_at",
+            "expected_delivery_at",
+            "status",
+            "advisor_notes",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "job_card_number",
+            "customer_name",
+            "vehicle_registration",
+            "vehicle_model_name",
+            "make_name",
+            "vehicle_segment",
+            "received_at",
+            "status",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+
+        customer = attrs.get(
+            "customer",
+            getattr(self.instance, "customer", None),
+        )
+
+        vehicle = attrs.get(
+            "vehicle",
+            getattr(self.instance, "vehicle", None),
+        )
+
+        if customer:
+            if not customer.is_active or customer.is_deleted:
+                raise serializers.ValidationError({
+                    "customer": "Selected customer is inactive or deleted."
+                })
+
+        if vehicle:
+            if not vehicle.is_active or vehicle.is_deleted:
+                raise serializers.ValidationError({
+                    "vehicle": "Selected vehicle is inactive or deleted."
+                })
+
+        if customer and vehicle:
+            if vehicle.customer_id != customer.id:
+                raise serializers.ValidationError({
+                    "vehicle": (
+                        "This vehicle does not belong to the selected customer."
+                    )
+                })
+
+        return attrs
+
+    def validate_fuel_level_percent(self, value):
+        if value % 10 != 0:
+            raise serializers.ValidationError(
+                "Fuel level must be in increments of 10%."
+            )
+        return value
+
+class JobPhotoSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = JobPhoto
+
+        fields = [
+            "id",
+            "job_card",
+            "photo",
+            "photo_type",
+            "caption",
+            "uploaded_by",
+            "uploaded_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "job_card",
+            "uploaded_by",
+            "uploaded_at",
+        ]
+
+    def validate(self, attrs):
+        job_card = self.context["view"].get_job_card()
+        photo_type = attrs.get("photo_type")
+
+        required_angles = [
+            "FRONT",
+            "REAR",
+            "LEFT",
+            "RIGHT",
+        ]
+
+        if photo_type in required_angles:
+            existing_photo = JobPhoto.objects.filter(
+                job_card=job_card,
+                photo_type=photo_type,
+            )
+
+            if self.instance:
+                existing_photo = existing_photo.exclude(
+                    pk=self.instance.pk
+                )
+
+            if existing_photo.exists():
+                raise serializers.ValidationError({
+                    "photo_type": (
+                        f"A {photo_type} photo already exists "
+                        "for this job card."
                     )
                 })
 

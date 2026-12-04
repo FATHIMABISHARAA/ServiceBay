@@ -4,12 +4,13 @@ from django.contrib.auth import get_user_model
 
 from rest_framework.test import APITestCase
 from rest_framework import status
-
 from .models import (
     WorkshopSettings,
     AuditLog,
     Customer,
     Vehicle,
+    JobCard,
+    JobPhoto,
 
     ServiceCategory,
     ServiceItem,
@@ -23,10 +24,13 @@ from .models import (
     ServicePartKit,
     ServicePackage,
     ServicePackageItem,
-    
-
 )
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+import base64
+from io import BytesIO
+from PIL import Image
+
 
 User = get_user_model()
 
@@ -1969,3 +1973,543 @@ class VehicleAPITests(APITestCase):
             vehicle_model=self.vehicle_model,
             registration_number="KL 10 AB 1234",
         )
+
+    def test_admin_can_view_vehicles(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_advisor_can_view_vehicles(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_admin_can_create_vehicle(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            {
+                "customer": self.customer.id,
+                "vehicle_model": self.vehicle_model.id,
+                "registration_number": "KL 11 CD 5678",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            response.data["registration_number"],
+            "KL11CD5678",
+        )
+
+    def test_advisor_can_create_vehicle(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.url,
+            {
+                "customer": self.customer.id,
+                "vehicle_model": self.vehicle_model.id,
+                "registration_number": "KL 12 EF 9012",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+
+    def test_technician_cannot_view_vehicles(self):
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_technician_cannot_create_vehicle(self):
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.post(
+            self.url,
+            {
+                "customer": self.customer.id,
+                "vehicle_model": self.vehicle_model.id,
+                "registration_number": "KL 13 GH 1234",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_unauthenticated_user_cannot_view_vehicles(self):
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_admin_can_update_vehicle(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.patch(
+            f"{self.url}{self.vehicle.id}/",
+            {
+                "registration_number": "KL 10 XY 9999",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.vehicle.refresh_from_db()
+
+        self.assertEqual(
+            self.vehicle.registration_number,
+            "KL10XY9999",
+        )
+
+    def test_admin_can_soft_delete_vehicle(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.delete(
+            f"{self.url}{self.vehicle.id}/delete/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+        self.vehicle.refresh_from_db()
+
+        self.assertTrue(self.vehicle.is_deleted)
+        self.assertFalse(self.vehicle.is_active)
+
+    def test_deleted_vehicle_does_not_appear_in_list(self):
+        self.vehicle.is_deleted = True
+        self.vehicle.is_active = False
+        self.vehicle.save()
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(len(response.data), 0)
+
+    def test_vehicle_creator_is_recorded(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            {
+                "customer": self.customer.id,
+                "vehicle_model": self.vehicle_model.id,
+                "registration_number": "KL 14 JK 5678",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        vehicle = Vehicle.objects.get(
+            registration_number="KL14JK5678"
+        )
+
+        self.assertEqual(vehicle.created_by, self.admin)
+
+
+    def test_vehicle_segment_is_returned_from_vehicle_model(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(
+            f"{self.url}{self.vehicle.id}/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["vehicle_segment"],
+            "HATCHBACK",
+        )
+        self.assertEqual(
+            response.data["vehicle_model_name"],
+            "Swift",
+        )
+        self.assertEqual(
+            response.data["make_name"],
+            "Maruti Suzuki",
+        )
+
+class JobCardAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="jobadmin",
+            password="AdminPassword123!",
+            role="ADMIN",
+        )
+
+        self.advisor = User.objects.create_user(
+            username="jobadvisor",
+            password="AdminPassword123!",
+            role="ADVISOR",
+        )
+
+        self.technician = User.objects.create_user(
+            username="jobtechnician",
+            password="AdminPassword123!",
+            role="TECHNICIAN",
+        )
+
+        self.customer = Customer.objects.create(
+            name="Job Test Customer",
+            phone="9876500001",
+        )
+
+        self.make = VehicleMake.objects.create(
+            name="Maruti Suzuki",
+        )
+
+        self.vehicle_model = VehicleModel.objects.create(
+            make=self.make,
+            name="Swift",
+            vehicle_segment="HATCHBACK",
+        )
+
+        self.vehicle = Vehicle.objects.create(
+            customer=self.customer,
+            vehicle_model=self.vehicle_model,
+            registration_number="KL 10 AB 1234",
+        )
+
+        self.url = "/api/workshop/job-cards/"
+
+        self.data = {
+            "customer": self.customer.id,
+            "vehicle": self.vehicle.id,
+            "odometer_reading": 25000,
+            "fuel_level": "Half",
+            "advisor_notes": "Vehicle received for service.",
+        }
+
+    def test_admin_can_create_job_card(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            self.data,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(
+            response.data["job_card_number"].startswith("JC-")
+        )
+        self.assertEqual(response.data["status"], "RECEIVED")
+        self.assertEqual(
+            response.data["created_by"],
+            self.admin.id,
+        )
+
+    def test_advisor_can_create_job_card(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.url,
+            self.data,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_admin_can_list_job_cards(self):
+        from .models import JobCard
+
+        job_card = JobCard.objects.create(
+            customer=self.customer,
+            vehicle=self.vehicle,
+            odometer_reading=25000,
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_admin_can_retrieve_job_card(self):
+        from .models import JobCard
+
+        job_card = JobCard.objects.create(
+            customer=self.customer,
+            vehicle=self.vehicle,
+            odometer_reading=25000,
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(
+            f"{self.url}{job_card.id}/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data["job_card_number"],
+            job_card.job_card_number,
+        )
+
+    def test_job_card_rejects_vehicle_of_another_customer(self):
+        another_customer = Customer.objects.create(
+            name="Another Customer",
+            phone="9876500002",
+        )
+
+        another_vehicle = Vehicle.objects.create(
+            customer=another_customer,
+            vehicle_model=self.vehicle_model,
+            registration_number="KL 10 CD 5678",
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        data = {
+            **self.data,
+            "vehicle": another_vehicle.id,
+        }
+
+        response = self.client.post(
+            self.url,
+            data,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("vehicle", response.data)
+
+    def test_job_card_rejects_inactive_customer(self):
+        self.customer.is_active = False
+        self.customer.save()
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            self.data,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("customer", response.data)
+
+    def test_job_card_rejects_inactive_vehicle(self):
+        self.vehicle.is_active = False
+        self.vehicle.save()
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            self.data,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("vehicle", response.data)
+
+    def test_technician_cannot_access_job_cards(self):
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_technician_cannot_create_job_card(self):
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.post(
+            self.url,
+            self.data,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_can_update_job_card(self):
+        from .models import JobCard
+
+        job_card = JobCard.objects.create(
+            customer=self.customer,
+            vehicle=self.vehicle,
+            odometer_reading=25000,
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.patch(
+            f"{self.url}{job_card.id}/",
+            {"odometer_reading": 26000},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["odometer_reading"], 26000)
+
+    def test_unauthenticated_user_cannot_access_job_cards(self):
+        response = self.client.get(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+class JobPhotoAPITests(APITestCase):
+
+    def setUp(self):
+        User = get_user_model()
+
+        self.admin = User.objects.create_user(
+            username="photo_admin",
+            password="testpass123",
+            role="ADMIN",
+        )
+
+        self.customer = Customer.objects.create(
+            name="Photo Test Customer",
+            phone="9876543210",
+        )
+
+        self.make = VehicleMake.objects.create(name="Test Make")
+
+        self.vehicle_model = VehicleModel.objects.create(
+            make=self.make,
+            name="Test Model",
+            vehicle_segment="HATCHBACK",
+        )
+
+        self.vehicle = Vehicle.objects.create(
+            customer=self.customer,
+            vehicle_model=self.vehicle_model,
+            registration_number="KL10AB1234",
+        )
+
+        self.job_card = JobCard.objects.create(
+            job_card_number="JC-PHOTO-001",
+            customer=self.customer,
+            vehicle=self.vehicle,
+            odometer_reading=10000,
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        self.url = (
+            f"/api/workshop/job-cards/{self.job_card.id}/photos/"
+        )
+
+    def make_image(self):
+        image_buffer = BytesIO()
+
+        Image.new(
+            "RGB",
+            (100, 100),
+            color="white",
+        ).save(image_buffer, format="PNG")
+
+        image_buffer.seek(0)
+
+        return SimpleUploadedFile(
+            "vehicle.png",
+            image_buffer.getvalue(),
+            content_type="image/png",
+        )
+
+    def test_admin_can_upload_photo(self):
+        response = self.client.post(
+            self.url,
+            {
+                "photo": self.make_image(),
+                "photo_type": "FRONT",
+                "caption": "Front view",
+            },
+            format="multipart",
+        )
+        print("PHOTO UPLOAD ERROR:", response.data)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(JobPhoto.objects.count(), 1)
+
+    def test_duplicate_required_angle_is_rejected(self):
+        JobPhoto.objects.create(
+            job_card=self.job_card,
+            photo=self.make_image(),
+            photo_type="FRONT",
+        )
+
+        response = self.client.post(
+            self.url,
+            {
+                "photo": self.make_image(),
+                "photo_type": "FRONT",
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_multiple_damage_photos_are_allowed(self):
+        for _ in range(2):
+            response = self.client.post(
+                self.url,
+                {
+                    "photo": self.make_image(),
+                    "photo_type": "DAMAGE",
+                },
+                format="multipart",
+            )
+            print("DAMAGE UPLOAD ERROR:", response.data)
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        self.assertEqual(
+            JobPhoto.objects.filter(
+                job_card=self.job_card,
+                photo_type="DAMAGE",
+            ).count(),
+            2,
+        )
+
+    def test_admin_can_list_job_photos(self):
+        JobPhoto.objects.create(
+            job_card=self.job_card,
+            photo=self.make_image(),
+            photo_type="FRONT",
+        )
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)

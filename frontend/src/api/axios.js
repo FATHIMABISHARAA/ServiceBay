@@ -7,9 +7,6 @@ const api = axios.create({
   withXSRFToken: true,
   xsrfCookieName: 'csrftoken',
   xsrfHeaderName: 'X-CSRFToken',
-  headers: {
-    'Content-Type': 'application/json',
-  },
 })
 
 export default api

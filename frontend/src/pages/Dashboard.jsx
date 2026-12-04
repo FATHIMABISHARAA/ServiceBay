@@ -1,5 +1,6 @@
 
-import { LogOut, Wrench } from 'lucide-react'
+import { LogOut, Wrench, ClipboardList } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 
 export default function Dashboard({ title, description }) {
@@ -48,6 +49,28 @@ export default function Dashboard({ title, description }) {
         <p className="mt-2 text-slate-600">
           {description}
         </p>
+
+        {['ADMIN', 'ADVISOR'].includes(user?.role) && (
+          <div className="mt-8">
+            <Link
+              to="/advisor/job-cards"
+              className="inline-flex items-center gap-3 rounded-xl bg-white p-5 shadow-sm transition hover:shadow-md"
+            >
+              <div className="rounded-lg bg-blue-100 p-3 text-blue-700">
+                <ClipboardList size={24} />
+              </div>
+
+              <div>
+                <h3 className="font-semibold text-slate-900">
+                  Vehicle Receiving
+                </h3>
+                <p className="mt-1 text-sm text-slate-500">
+                  Create and manage vehicle job cards.
+                </p>
+              </div>
+            </Link>
+          </div>
+        )}
       </main>
     </div>
   )
