@@ -1,0 +1,199 @@
+
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { ArrowLeft, FileText, Send, RefreshCw } from 'lucide-react'
+import api from '../../api/axios'
+
+export default function EstimateManagement() {
+  const [estimates, setEstimates] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [sendingId, setSendingId] = useState(null)
+  const [message, setMessage] = useState('')
+
+  async function fetchEstimates() {
+    try {
+      setLoading(true)
+      setError('')
+
+      const response = await api.get('/workshop/estimates/')
+      setEstimates(response.data)
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+        'Unable to load estimates.'
+      )
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    fetchEstimates()
+  }, [])
+
+  async function handleSend(estimateId) {
+    try {
+      setSendingId(estimateId)
+      setError('')
+      setMessage('')
+
+      await api.post(`/workshop/estimates/${estimateId}/send/`)
+
+      setMessage('Estimate sent successfully.')
+      await fetchEstimates()
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+        'Unable to send estimate.'
+      )
+    } finally {
+      setSendingId(null)
+    }
+  }
+
+  function formatAmount(amount) {
+    return new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: 'INR',
+    }).format(Number(amount || 0))
+  }
+
+  function formatDate(date) {
+    return new Date(date).toLocaleDateString('en-IN')
+  }
+
+  const statusStyles = {
+    DRAFT: 'bg-slate-100 text-slate-700',
+    SENT: 'bg-blue-100 text-blue-700',
+    APPROVED: 'bg-green-100 text-green-700',
+    DECLINED: 'bg-red-100 text-red-700',
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-100 p-8">
+      <div className="mx-auto max-w-7xl">
+        <Link
+          to="/advisor"
+          className="mb-6 inline-flex items-center gap-2 text-sm text-blue-600 hover:text-blue-800"
+        >
+          <ArrowLeft size={17} />
+          Back to Dashboard
+        </Link>
+
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">
+              Estimate Management
+            </h1>
+            <p className="mt-2 text-slate-600">
+              View estimates and send draft estimates to customers.
+            </p>
+          </div>
+
+          <button
+            onClick={fetchEstimates}
+            disabled={loading}
+            className="flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw size={16} />
+            Refresh
+          </button>
+        </div>
+
+        {message && (
+          <div className="mb-5 rounded-lg bg-green-50 p-4 text-sm text-green-700">
+            {message}
+          </div>
+        )}
+
+        {error && (
+          <div className="mb-5 rounded-lg bg-red-50 p-4 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
+        <div className="overflow-hidden rounded-xl bg-white shadow-sm">
+          {loading ? (
+            <p className="p-8 text-center text-slate-500">
+              Loading estimates...
+            </p>
+          ) : estimates.length === 0 ? (
+            <div className="p-12 text-center">
+              <FileText
+                size={40}
+                className="mx-auto mb-3 text-slate-300"
+              />
+              <h3 className="font-semibold text-slate-800">
+                No estimates found
+              </h3>
+              <p className="mt-2 text-sm text-slate-500">
+                Generated estimates will appear here.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-6 py-4">Estimate Number</th>
+                    <th className="px-6 py-4">Job Card</th>
+                    <th className="px-6 py-4">Date</th>
+                    <th className="px-6 py-4">Total</th>
+                    <th className="px-6 py-4">Status</th>
+                    <th className="px-6 py-4">Action</th>
+                  </tr>
+                </thead>
+
+                <tbody className="divide-y divide-slate-100">
+                  {estimates.map((estimate) => (
+                    <tr key={estimate.id}>
+                      <td className="px-6 py-4 font-medium text-slate-900">
+                        {estimate.estimate_number}
+                      </td>
+
+                      <td className="px-6 py-4 text-slate-600">
+                        {estimate.job_card_number}
+                      </td>
+
+                      <td className="px-6 py-4 text-slate-600">
+                        {formatDate(estimate.created_at)}
+                      </td>
+
+                      <td className="px-6 py-4 font-medium text-slate-900">
+                        {formatAmount(estimate.grand_total)}
+                      </td>
+
+                      <td className="px-6 py-4">
+                        <span className={`rounded-full px-3 py-1 text-xs font-semibold ${statusStyles[estimate.status] || 'bg-slate-100 text-slate-700'}`}>
+                          {estimate.status}
+                        </span>
+                      </td>
+
+                      <td className="px-6 py-4">
+                        {estimate.status === 'DRAFT' ? (
+                          <button
+                            onClick={() => handleSend(estimate.id)}
+                            disabled={sendingId === estimate.id}
+                            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            <Send size={14} />
+                            {sendingId === estimate.id ? 'Sending...' : 'Send to Customer'}
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-400">
+                            No action available
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

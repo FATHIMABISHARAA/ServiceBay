@@ -1,12 +1,13 @@
 from django.db import models
 
 # Create your models here.
-
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.conf import settings
 import uuid
 from django.utils import timezone
 from django.core.validators import MinValueValidator, MaxValueValidator
+from django.core.exceptions import ValidationError
+
 class WorkshopSettings(models.Model):
 
     workshop_name = models.CharField(
@@ -1136,3 +1137,537 @@ class JobPhoto(models.Model):
 
     def __str__(self):
         return f"{self.job_card.job_card_number} - {self.photo_type}"
+
+
+class JobWorkItem(models.Model):
+
+    class ConsentStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        APPROVED = "APPROVED", "Approved"
+        DECLINED = "DECLINED", "Declined"
+        DEFERRED = "DEFERRED", "Deferred"
+
+    job_card = models.ForeignKey(
+        JobCard,
+        on_delete=models.CASCADE,
+        related_name="work_items",
+    )
+
+    service_item = models.ForeignKey(
+        ServiceItem,
+        on_delete=models.PROTECT,
+        related_name="job_work_items",
+    )
+
+    quantity = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=1,
+        validators=[MinValueValidator(0.01)],
+    )
+
+    labour_rate = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(0)],
+    )
+
+    discount_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+
+    tax_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        validators=[
+            MinValueValidator(0),
+            MaxValueValidator(100),
+        ],
+    )
+
+    consent_status = models.CharField(
+        max_length=20,
+        choices=ConsentStatus.choices,
+        default=ConsentStatus.PENDING,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"{self.job_card.job_card_number} - {self.service_item.name}"
+
+
+class JobPartItem(models.Model):
+
+    class ConsentStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        APPROVED = "APPROVED", "Approved"
+        DECLINED = "DECLINED", "Declined"
+        DEFERRED = "DEFERRED", "Deferred"
+
+    job_card = models.ForeignKey(
+        JobCard,
+        on_delete=models.CASCADE,
+        related_name="part_items",
+    )
+
+    part = models.ForeignKey(
+        Part,
+        on_delete=models.PROTECT,
+        related_name="job_part_items",
+    )
+
+    quantity = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=1,
+        validators=[MinValueValidator(0.01)],
+    )
+
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(0)],
+    )
+
+    discount_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+
+    tax_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        validators=[
+            MinValueValidator(0),
+            MaxValueValidator(100),
+        ],
+    )
+
+    consent_status = models.CharField(
+        max_length=20,
+        choices=ConsentStatus.choices,
+        default=ConsentStatus.PENDING,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"{self.job_card.job_card_number} - {self.part.name}"
+
+
+
+class ConsentLogQuerySet(models.QuerySet):
+
+    def update(self, **kwargs):
+        raise ValueError("Consent logs cannot be modified.")
+
+    def delete(self):
+        raise ValueError("Consent logs cannot be deleted.")
+
+
+class ConsentLogManager(models.Manager):
+
+    def get_queryset(self):
+        return ConsentLogQuerySet(self.model, using=self._db)
+
+
+class ConsentLog(models.Model):
+
+    objects = ConsentLogManager()
+
+    class ItemType(models.TextChoices):
+        WORK = "WORK", "Work"
+        PART = "PART", "Part"
+
+    class ConsentDecision(models.TextChoices):
+        APPROVED = "APPROVED", "Approved"
+        DECLINED = "DECLINED", "Declined"
+        DEFERRED = "DEFERRED", "Deferred"
+
+    job_card = models.ForeignKey(
+        JobCard,
+        on_delete=models.PROTECT,
+        related_name="consent_logs",
+    )
+
+    item_type = models.CharField(
+        max_length=10,
+        choices=ItemType.choices,
+    )
+
+    work_item = models.ForeignKey(
+        JobWorkItem,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="consent_logs",
+    )
+
+    part_item = models.ForeignKey(
+        JobPartItem,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="consent_logs",
+    )
+
+    decision = models.CharField(
+        max_length=20,
+        choices=ConsentDecision.choices,
+    )
+
+    quantity = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+    )
+
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+    )
+
+    discount_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+    )
+
+    notes = models.TextField(blank=True)
+
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="recorded_consents",
+    )
+
+    recorded_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    class Meta:
+        ordering = ["recorded_at"]
+
+
+    
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if self.item_type == self.ItemType.WORK:
+            if not self.work_item_id or self.part_item_id:
+                raise ValidationError(
+                    "Work consent must reference exactly one work item."
+                )
+
+            if self.work_item.job_card_id != self.job_card_id:
+                raise ValidationError(
+                    "Work item and consent log must belong to the same job card."
+                )
+
+        elif self.item_type == self.ItemType.PART:
+            if not self.part_item_id or self.work_item_id:
+                raise ValidationError(
+                    "Part consent must reference exactly one part item."
+                )
+
+            if self.part_item.job_card_id != self.job_card_id:
+                raise ValidationError(
+                    "Part item and consent log must belong to the same job card."
+                )
+
+        else:
+            raise ValidationError("Invalid consent item type.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            raise ValueError("Consent logs cannot be modified.")
+
+        super().save(*args, **kwargs)
+
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("Consent logs cannot be deleted.")
+
+    def __str__(self):
+        return f"{self.job_card.job_card_number} - {self.item_type} - {self.decision}"
+
+
+class Estimate(models.Model):
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        SENT = "SENT", "Sent"
+        APPROVED = "APPROVED", "Approved"
+        DECLINED = "DECLINED", "Declined"
+
+    estimate_number = models.CharField(
+        max_length=30,
+        unique=True,
+    )
+
+    job_card = models.ForeignKey(
+        JobCard,
+        on_delete=models.PROTECT,
+        related_name="estimates",
+    )
+
+    public_token = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.DRAFT,
+    )
+
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    discount_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    tax_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    grand_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_estimates",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+    
+    def save(self, *args, **kwargs):
+        if self.pk:
+            original = Estimate.objects.filter(pk=self.pk).first()
+
+            if original:
+                protected_fields = [
+                    "estimate_number",
+                    "job_card_id",
+                    "public_token",
+                    "subtotal",
+                    "discount_total",
+                    "tax_total",
+                    "grand_total",
+                    "created_by_id",
+                    "created_at",
+                ]
+
+                for field in protected_fields:
+                    if getattr(self, field) != getattr(original, field):
+                        raise ValidationError(
+                            f"Estimate field '{field}' cannot be modified."
+                        )
+
+                allowed_transitions = {
+                    self.Status.DRAFT: [self.Status.SENT],
+                    self.Status.SENT: [
+                        self.Status.APPROVED,
+                        self.Status.DECLINED,
+                    ],
+                    self.Status.APPROVED: [],
+                    self.Status.DECLINED: [],
+                }
+
+                if self.status != original.status:
+                    allowed = allowed_transitions.get(
+                        original.status, []
+                    )
+
+                    if self.status not in allowed:
+                        raise ValidationError(
+                            "Invalid estimate status transition."
+                        )
+
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Estimates cannot be deleted."
+        )
+
+
+    def __str__(self):
+        return self.estimate_number
+
+
+class EstimateItem(models.Model):
+
+    class ItemType(models.TextChoices):
+        WORK = "WORK", "Work"
+        PART = "PART", "Part"
+
+    estimate = models.ForeignKey(
+        Estimate,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+
+    item_type = models.CharField(
+        max_length=10,
+        choices=ItemType.choices,
+    )
+
+    description = models.CharField(max_length=255)
+
+    quantity = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+    )
+
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+    )
+
+    discount_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+    )
+
+    tax_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+    )
+
+    tax_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+    )
+
+    line_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def save(self, *args, **kwargs):
+        if self.pk and EstimateItem.objects.filter(pk=self.pk).exists():
+            raise ValidationError(
+                "Estimate items cannot be modified."
+            )
+
+        super().save(*args, **kwargs)
+
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Estimate items cannot be deleted."
+        )
+
+    def __str__(self):
+        return f"{self.estimate.estimate_number} - {self.description}"
+
+
+class EstimateDecisionLogQuerySet(models.QuerySet):
+
+    def update(self, **kwargs):
+        raise ValidationError(
+            "Estimate decision logs cannot be modified."
+        )
+
+    def delete(self):
+        raise ValidationError(
+            "Estimate decision logs cannot be deleted."
+        )
+
+
+class EstimateDecisionLog(models.Model):
+
+    objects = EstimateDecisionLogQuerySet.as_manager()
+
+    class Decision(models.TextChoices):
+        APPROVED = "APPROVED", "Approved"
+        DECLINED = "DECLINED", "Declined"
+
+    estimate = models.OneToOneField(
+        Estimate,
+        on_delete=models.PROTECT,
+        related_name="customer_decision",
+    )
+
+    decision = models.CharField(
+        max_length=20,
+        choices=Decision.choices,
+    )
+
+    notes = models.TextField(blank=True)
+
+    recorded_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    class Meta:
+        ordering = ["recorded_at"]
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            raise ValidationError(
+                "Estimate decision logs cannot be modified."
+            )
+
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Estimate decision logs cannot be deleted."
+        )
+
+    def __str__(self):
+        return f"{self.estimate.estimate_number} - {self.decision}"

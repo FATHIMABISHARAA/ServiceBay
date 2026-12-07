@@ -28,8 +28,11 @@ import ServicePartKits from './pages/admin/ServicePartKits'
 import ServicePackages from './pages/admin/ServicePackages'
 import CustomerManagement from './pages/admin/CustomerManagement'
 import VehicleManagement from './pages/admin/VehicleManagement'
+import WorksheetManagement from './pages/advisor/WorksheetManagement'
 
 import JobCardManagement from './pages/advisor/JobCardManagement'
+import EstimateManagement from './pages/advisor/EstimateManagement'
+import PublicEstimate from './pages/public/PublicEstimate'
 
 function RoleDashboardRedirect() {
   const { user, loading } = useAuth()
@@ -144,7 +147,10 @@ function App() {
                 />
               }
             />
-
+            <Route
+              path="/advisor/job-cards/:jobCardId/worksheet"
+              element={<WorksheetManagement />}
+            />
             
           </Route>
           {/* admin and advisor routes */}
@@ -152,6 +158,11 @@ function App() {
             <Route
               path="/advisor/job-cards"
               element={<JobCardManagement />}
+            />
+
+            <Route
+              path="/advisor/estimates"
+              element={<EstimateManagement />}
             />
           </Route>
           {/* Technician routes */}
@@ -191,6 +202,10 @@ function App() {
           <Route
             path="*"
             element={<Navigate to="/dashboard" replace />}
+          />
+          <Route
+            path="/public/estimates/:publicToken"
+            element={<PublicEstimate />}
           />
 
         </Routes>

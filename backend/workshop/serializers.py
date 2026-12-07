@@ -19,7 +19,12 @@ from .models import (
     Vehicle,
     JobCard,
     JobPhoto,
-
+    JobWorkItem,
+    JobPartItem,
+    ConsentLog,
+    Estimate,
+    EstimateItem,
+    
 
 )
 from django.db import transaction
@@ -864,3 +869,185 @@ class JobPhotoSerializer(serializers.ModelSerializer):
                 })
 
         return attrs
+
+
+
+class JobWorkItemSerializer(serializers.ModelSerializer):
+
+    service_item_name = serializers.CharField(
+        source="service_item.name",
+        read_only=True,
+    )
+
+    service_item_code = serializers.CharField(
+        source="service_item.code",
+        read_only=True,
+    )
+
+    class Meta:
+        model = JobWorkItem
+
+        fields = [
+            "id",
+            "job_card",
+            "service_item",
+            "service_item_name",
+            "service_item_code",
+            "quantity",
+            "labour_rate",
+            "discount_amount",
+            "tax_percentage",
+            "consent_status",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "job_card",
+            "labour_rate",
+            "tax_percentage",
+            "consent_status",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_service_item(self, value):
+        if not value.is_active or value.is_deleted:
+            raise serializers.ValidationError(
+                "Selected service item is inactive or deleted."
+            )
+
+        return value
+
+
+class JobPartItemSerializer(serializers.ModelSerializer):
+
+    part_name = serializers.CharField(
+        source="part.name",
+        read_only=True,
+    )
+
+    part_code = serializers.CharField(
+        source="part.code",
+        read_only=True,
+    )
+
+    class Meta:
+        model = JobPartItem
+
+        fields = [
+            "id",
+            "job_card",
+            "part",
+            "part_name",
+            "part_code",
+            "quantity",
+            "unit_price",
+            "discount_amount",
+            "tax_percentage",
+            "consent_status",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "job_card",
+            "unit_price",
+            "tax_percentage",
+            "consent_status",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_part(self, value):
+        if not value.is_active or value.is_deleted:
+            raise serializers.ValidationError(
+                "Selected part is inactive or deleted."
+            )
+
+        return value
+
+class ConsentDecisionSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(
+        choices=ConsentLog.ConsentDecision.choices
+    )
+
+    notes = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=1000,
+    )
+
+class EstimateItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EstimateItem
+        fields = [
+            "id",
+            "item_type",
+            "description",
+            "quantity",
+            "unit_price",
+            "discount_amount",
+            "tax_percentage",
+            "tax_amount",
+            "line_total",
+            "created_at",
+        ]
+
+        read_only_fields = fields
+
+
+class EstimateSerializer(serializers.ModelSerializer):
+    items = EstimateItemSerializer(many=True, read_only=True)
+
+    job_card_number = serializers.CharField(
+        source="job_card.job_card_number",
+        read_only=True,
+    )
+
+    class Meta:
+        model = Estimate
+        fields = [
+            "id",
+            "estimate_number",
+            "job_card",
+            "job_card_number",
+            "public_token",
+            "status",
+            "subtotal",
+            "discount_total",
+            "tax_total",
+            "grand_total",
+            "created_by",
+            "created_at",
+            "updated_at",
+            "items",
+        ]
+
+        read_only_fields = fields
+
+class PublicEstimateSerializer(serializers.ModelSerializer):
+    items = EstimateItemSerializer(many=True, read_only=True)
+
+    job_card_number = serializers.CharField(
+        source="job_card.job_card_number",
+        read_only=True,
+    )
+
+    class Meta:
+        model = Estimate
+        fields = [
+            "estimate_number",
+            "job_card_number",
+            "status",
+            "subtotal",
+            "discount_total",
+            "tax_total",
+            "grand_total",
+            "created_at",
+            "items",
+        ]
+
+        read_only_fields = fields

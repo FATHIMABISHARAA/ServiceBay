@@ -1,5 +1,6 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   Plus,
   RefreshCw,
@@ -7,6 +8,7 @@ import {
   Search,
   Camera,
   Eye,
+  FileText,
 } from 'lucide-react'
 
 import api from '../../api/axios'
@@ -43,6 +45,7 @@ const initialPhotos = {
 }
 
 function JobCardManagement() {
+  const navigate = useNavigate()
   const [customers, setCustomers] = useState([])
   const [vehicles, setVehicles] = useState([])
   const [jobCards, setJobCards] = useState([])
@@ -198,11 +201,11 @@ function JobCardManagement() {
             data
         )
         } catch (error) {
-        throw new Error(
-            `Failed to upload ${item.label}: ${
-            JSON.stringify(error.response?.data || error.message)
-            }`
-        )
+          throw new Error(
+              `Failed to upload ${item.label}: ${
+              JSON.stringify(error.response?.data || error.message)
+              }`
+          )
         }
     }
     }
@@ -843,6 +846,7 @@ function JobCardManagement() {
                   <th className="px-4 py-3">Received</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3">Photos</th>
+                  <th className="px-4 py-3">Worksheet</th>
                 </tr>
               </thead>
 
@@ -907,13 +911,25 @@ function JobCardManagement() {
                             : 'View'}
                         </button>
                       </td>
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigate(`/advisor/job-cards/${job.id}/worksheet`)
+                          }
+                          className="flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700"
+                        >
+                          <FileText size={15} />
+                          Worksheet
+                        </button>
+                      </td>
 
                     </tr>
 
                     {expandedJobId === job.id && (
                       <tr>
                         <td
-                          colSpan="7"
+                          colSpan="8"
                           className="bg-gray-50 px-4 py-4"
                         >
                           {!jobPhotos[job.id] ? (
