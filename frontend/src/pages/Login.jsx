@@ -9,7 +9,7 @@ export default function Login() {
   const { user, login } = useAuth()
   const navigate = useNavigate()
 
-  const [username, setUsername] = useState('')
+  const [identifier, setIdentifier] = useState('')  
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -25,8 +25,7 @@ export default function Login() {
     setSubmitting(true)
 
     try {
-      const loggedInUser = await login(username, password)
-
+      const loggedInUser = await login(identifier, password)
       if (loggedInUser.role === 'ADMIN') {
         navigate('/admin', { replace: true })
       } else if (loggedInUser.role === 'ADVISOR') {
@@ -80,7 +79,7 @@ export default function Login() {
         <form onSubmit={handleSubmit}>
 
           <label className="mb-2 block text-sm font-medium text-slate-700">
-            Username
+            Username or Phone Number
           </label>
 
           <div className="mb-5 flex items-center rounded-lg border border-slate-300 px-3 focus-within:border-blue-600">
@@ -88,9 +87,9 @@ export default function Login() {
 
             <input
               type="text"
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-              placeholder="Enter your username"
+              value={identifier}
+              onChange={(event) => setIdentifier(event.target.value)}
+              placeholder="Enter username or phone number"
               autoComplete="username"
               required
               className="w-full bg-transparent px-3 py-3 outline-none"

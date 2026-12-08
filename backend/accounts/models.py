@@ -16,6 +16,12 @@ class User(AbstractUser):
         choices=Role.choices,
         default=Role.ADVISOR,
     )
+    phone_number = models.CharField(
+    max_length=15,
+    unique=True,
+    null=True,
+    blank=True,
+ )
 
     max_discount_percentage = models.DecimalField(
         max_digits=5,
@@ -29,3 +35,20 @@ class User(AbstractUser):
 
     def __str__(self):
         return f"{self.username} ({self.get_role_display()})"
+
+
+
+class ActiveUserSession(models.Model):
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        related_name="active_session",
+    )
+    session_key = models.CharField(
+        max_length=40,
+        unique=True,
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.user.username} - Active Session"

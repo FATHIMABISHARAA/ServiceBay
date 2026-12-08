@@ -35,22 +35,36 @@ def csrf_token(request):
 @permission_classes([AllowAny])
 @csrf_protect
 def login_view(request):
+    identifier = (
+        request.data.get("username")
+        or request.data.get("identifier")
+        or ""
+    ).strip()
 
-    username = request.data.get("username")
     password = request.data.get("password")
 
-    if not username or not password:
+    if not identifier or not password:
         return Response(
             {
                 "success": False,
-                "message": "Username and password are required.",
+                "message": "Username or phone number and password are required.",
             },
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    # Check whether the identifier is a registered phone number.
+    phone_user = User.objects.filter(
+        phone_number=identifier
+    ).first()
+
+    # If it is a phone number, authenticate using that user's username.
+    login_username = (
+        phone_user.username if phone_user else identifier
+    )
+
     user = authenticate(
         request,
-        username=username,
+        username=login_username,
         password=password,
     )
 
@@ -58,7 +72,7 @@ def login_view(request):
         return Response(
             {
                 "success": False,
-                "message": "Invalid username or password.",
+                "message": "Invalid username/phone number or password.",
             },
             status=status.HTTP_401_UNAUTHORIZED,
         )
@@ -72,7 +86,11 @@ def login_view(request):
             status=status.HTTP_403_FORBIDDEN,
         )
 
-    if user.role not in ["ADMIN", "ADVISOR", "TECHNICIAN"]:
+    if user.role not in [
+        User.Role.ADMIN,
+        User.Role.ADVISOR,
+        User.Role.TECHNICIAN,
+    ]:
         return Response(
             {
                 "success": False,
@@ -82,13 +100,14 @@ def login_view(request):
         )
 
     login(request, user)
+
     record_audit_log(
-    actor=user,
-    action="LOGIN",
-    description=f"{user.username} logged in.",
-    target_type="User",
-    target_id=user.id,
-)
+        actor=user,
+        action="LOGIN",
+        description=f"{user.username} logged in.",
+        target_type="User",
+        target_id=user.id,
+    )
 
     return Response({
         "success": True,
@@ -101,7 +120,6 @@ def login_view(request):
             "role": user.role,
         },
     })
-
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])

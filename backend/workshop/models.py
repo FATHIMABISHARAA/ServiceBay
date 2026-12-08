@@ -1075,7 +1075,56 @@ class JobCard(models.Model):
 
     def __str__(self):
         return self.job_card_number
-    
+
+
+
+class JobComplaint(models.Model):
+    job_card = models.ForeignKey(
+        JobCard,
+        on_delete=models.CASCADE,
+        related_name="complaints",
+    )
+
+    complaint_item = models.ForeignKey(
+        ComplaintItem,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="job_complaints",
+    )
+
+    # Snapshot of the complaint wording at receiving time.
+    complaint_name = models.CharField(
+        max_length=200,
+    )
+
+    malayalam_name = models.CharField(
+        max_length=200,
+        blank=True,
+    )
+
+    is_custom = models.BooleanField(
+        default=False,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_job_complaints",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"{self.job_card.job_card_number} - {self.complaint_name}"
+
 class JobPhoto(models.Model):
 
     class PhotoType(models.TextChoices):
@@ -1536,6 +1585,40 @@ class Estimate(models.Model):
     def __str__(self):
         return self.estimate_number
 
+
+class EstimateComplaint(models.Model):
+    estimate = models.ForeignKey(
+        Estimate,
+        on_delete=models.CASCADE,
+        related_name="complaints",
+    )
+
+    job_complaint = models.ForeignKey(
+        JobComplaint,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="estimate_snapshots",
+    )
+
+    complaint_name = models.CharField(
+        max_length=200,
+    )
+
+    malayalam_name = models.CharField(
+        max_length=200,
+        blank=True,
+    )
+
+    is_custom = models.BooleanField(
+        default=False,
+    )
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.estimate.estimate_number} - {self.complaint_name}"
 
 class EstimateItem(models.Model):
 

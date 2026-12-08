@@ -29,12 +29,16 @@ from .models import (
     ServicePackageItem,
     Vehicle,
     JobCard,
+    JobComplaint,
+
     JobPhoto,
     ServiceItemPrice,
     JobWorkItem,
     JobPartItem,
     ConsentLog,
     Estimate,
+    EstimateComplaint,
+
     EstimateItem,
     EstimateDecisionLog,
 
@@ -485,8 +489,12 @@ class ComplaintCategoryListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         user = self.request.user
 
-        if not user.is_superuser and user.role != "ADMIN":
-            raise PermissionDenied("Admin access required.")
+        if (
+            not user.is_superuser
+            and user.role not in ["ADMIN", "ADVISOR"]
+        ):
+            raise PermissionDenied("Admin or Advisor access required.")
+
 
         return ComplaintCategory.objects.filter(
             is_deleted=False
@@ -548,8 +556,11 @@ class ComplaintItemListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         user = self.request.user
 
-        if not user.is_superuser and user.role != "ADMIN":
-            raise PermissionDenied("Admin access required.")
+        if (
+            not user.is_superuser
+            and user.role not in ["ADMIN", "ADVISOR"]
+        ):
+            raise PermissionDenied("Admin or Advisor access required.")
 
         return ComplaintItem.objects.filter(
             is_deleted=False
@@ -1374,6 +1385,20 @@ class EstimateGenerateView(APIView):
                     **item_data,
                 )
                 for item_data in estimate_item_data
+            ])
+
+            # Create immutable complaint snapshots for this estimate.
+            EstimateComplaint.objects.bulk_create([
+                EstimateComplaint(
+                    estimate=estimate,
+                    job_complaint=complaint,
+                    complaint_name=complaint.complaint_name,
+                    malayalam_name=complaint.malayalam_name,
+                    is_custom=complaint.is_custom,
+                )
+                for complaint in JobComplaint.objects.filter(
+                    job_card=job_card
+                ).order_by("created_at", "id")
             ])
 
         return Response(

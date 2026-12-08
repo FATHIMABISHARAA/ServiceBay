@@ -18,6 +18,7 @@ from .models import (
     Customer,
     Vehicle,
     JobCard,
+    JobComplaint,
     JobPhoto,
 
     ServiceCategory,
@@ -36,6 +37,8 @@ from .models import (
     JobPartItem,
     ConsentLog,
     Estimate,
+    EstimateComplaint,
+
     EstimateItem,
 )
 
@@ -2290,6 +2293,176 @@ class JobCardAPITests(APITestCase):
             job_card.job_card_number,
         )
 
+    def test_job_card_saves_selected_master_complaint(self):
+        from .models import (
+            ComplaintCategory,
+            ComplaintItem,
+            JobComplaint,
+        )
+
+        category = ComplaintCategory.objects.create(
+            name="Engine Complaints",
+        )
+
+        complaint = ComplaintItem.objects.create(
+            category=category,
+            name="Engine noise",
+            malayalam_name="എഞ്ചിൻ ശബ്ദം",
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "complaint_entries": [
+                    {"complaint_item": complaint.id},
+                ],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+            response.data,
+        )
+
+        saved = JobComplaint.objects.get(
+            complaint_item=complaint,
+        )
+
+        self.assertEqual(saved.complaint_name, "Engine noise")
+        self.assertEqual(saved.malayalam_name, "എഞ്ചിൻ ശബ്ദം")
+        self.assertFalse(saved.is_custom)
+        self.assertEqual(saved.created_by, self.admin)
+
+    def test_job_card_saves_custom_complaint(self):
+        from .models import JobComplaint
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "complaint_entries": [
+                    {
+                        "custom_text": "Unusual noise from front wheel",
+                    },
+                ],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+            response.data,
+        )
+
+        saved = JobComplaint.objects.get()
+
+        self.assertEqual(
+            saved.complaint_name,
+            "Unusual noise from front wheel",
+        )
+        self.assertTrue(saved.is_custom)
+        self.assertIsNone(saved.complaint_item)
+
+    def test_job_card_retrieves_saved_complaints(self):
+        from .models import (
+            ComplaintCategory,
+            ComplaintItem,
+            JobCard,
+            JobComplaint,
+        )
+
+        category = ComplaintCategory.objects.create(
+            name="Brake Complaints",
+        )
+
+        complaint = ComplaintItem.objects.create(
+            category=category,
+            name="Brake noise",
+        )
+
+        job_card = JobCard.objects.create(
+            customer=self.customer,
+            vehicle=self.vehicle,
+            odometer_reading=25000,
+            created_by=self.admin,
+        )
+
+        JobComplaint.objects.create(
+            job_card=job_card,
+            complaint_item=complaint,
+            complaint_name=complaint.name,
+            malayalam_name=complaint.malayalam_name,
+            is_custom=False,
+            created_by=self.admin,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(
+            f"{self.url}{job_card.id}/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(len(response.data["complaints"]), 1)
+        self.assertEqual(
+            response.data["complaints"][0]["complaint_name"],
+            "Brake noise",
+        )
+
+    def test_job_card_rejects_inactive_complaint(self):
+        from .models import (
+            ComplaintCategory,
+            ComplaintItem,
+            JobCard,
+        )
+
+        category = ComplaintCategory.objects.create(
+            name="Suspension Complaints",
+        )
+
+        complaint = ComplaintItem.objects.create(
+            category=category,
+            name="Suspension noise",
+            is_active=False,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        existing_count = JobCard.objects.count()
+
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "complaint_entries": [
+                    {"complaint_item": complaint.id},
+                ],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertEqual(
+            JobCard.objects.count(),
+            existing_count,
+        )
+
     def test_job_card_rejects_vehicle_of_another_customer(self):
         another_customer = Customer.objects.create(
             name="Another Customer",
@@ -3181,7 +3354,82 @@ class WorksheetAPITests(APITestCase):
             2,
         )
 
+    def test_generate_estimate_saves_complaint_snapshots(self):
+        self.client.force_authenticate(user=self.advisor)
 
+        # Create a master complaint.
+        complaint_category = ComplaintCategory.objects.create(
+            name="Engine Problems",
+        )
+
+        complaint_item = ComplaintItem.objects.create(
+            category=complaint_category,
+            name="Abnormal Engine Noise",
+            malayalam_name="എഞ്ചിൻ ശബ്ദം",
+            created_by=self.admin,
+        )
+
+        # Save the selected master complaint on the job card.
+        JobComplaint.objects.create(
+            job_card=self.job_card,
+            complaint_item=complaint_item,
+            complaint_name=complaint_item.name,
+            malayalam_name=complaint_item.malayalam_name,
+            is_custom=False,
+            created_by=self.advisor,
+        )
+
+        # Save a custom complaint.
+        JobComplaint.objects.create(
+            job_card=self.job_card,
+            complaint_name="Steering vibration",
+            malayalam_name="",
+            is_custom=True,
+            created_by=self.advisor,
+        )
+
+        # An approved item is required to generate an estimate.
+        JobWorkItem.objects.create(
+            job_card=self.job_card,
+            service_item=self.service_item,
+            quantity="1.00",
+            labour_rate="500.00",
+            discount_amount="0.00",
+            tax_percentage="18.00",
+            consent_status=JobWorkItem.ConsentStatus.APPROVED,
+        )
+
+        response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/generate-estimate/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        estimate = Estimate.objects.get(job_card=self.job_card)
+
+        snapshots = EstimateComplaint.objects.filter(
+            estimate=estimate
+        ).order_by("id")
+
+        self.assertEqual(snapshots.count(), 2)
+
+        master_snapshot = snapshots.get(is_custom=False)
+        self.assertEqual(
+            master_snapshot.complaint_name,
+            "Abnormal Engine Noise",
+        )
+        self.assertEqual(
+            master_snapshot.malayalam_name,
+            "എഞ്ചിൻ ശബ്ദം",
+        )
+
+        custom_snapshot = snapshots.get(is_custom=True)
+        self.assertEqual(
+            custom_snapshot.complaint_name,
+            "Steering vibration",
+        )
+
+        self.assertEqual(len(response.data["complaints"]), 2)
     def test_generate_estimate_fails_without_approved_items(self):
         self.client.force_authenticate(user=self.advisor)
 

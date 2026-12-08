@@ -18,11 +18,15 @@ from .models import (
     ServicePackageItem,
     Vehicle,
     JobCard,
+    JobComplaint,
+
     JobPhoto,
     JobWorkItem,
     JobPartItem,
     ConsentLog,
     Estimate,
+    EstimateComplaint,
+
     EstimateItem,
     
 
@@ -706,8 +710,55 @@ class ServicePackageItemSerializer(serializers.ModelSerializer):
 
         return attrs
 
+class JobComplaintInputSerializer(serializers.Serializer):
+    complaint_item = serializers.IntegerField(
+        required=False,
+        min_value=1,
+    )
+
+    custom_text = serializers.CharField(
+        required=False,
+        allow_blank=False,
+        max_length=200,
+        trim_whitespace=True,
+    )
+
+    def validate(self, attrs):
+        complaint_item_id = attrs.get("complaint_item")
+        custom_text = attrs.get("custom_text")
+
+        if bool(complaint_item_id) == bool(custom_text):
+            raise serializers.ValidationError(
+                "Provide either a complaint item or custom text, not both."
+            )
+
+        return attrs
+
+
+class JobComplaintSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = JobComplaint
+        fields = [
+            "id",
+            "complaint_item",
+            "complaint_name",
+            "malayalam_name",
+            "is_custom",
+            "created_at",
+        ]
+        read_only_fields = fields
+
 
 class JobCardSerializer(serializers.ModelSerializer):
+    complaints = JobComplaintSerializer(
+        many=True,
+        read_only=True,
+    )
+    complaint_entries = JobComplaintInputSerializer(
+        many=True,
+        required=False,
+        write_only=True,
+    )
 
     customer_name = serializers.CharField(
         source="customer.name",
@@ -734,9 +785,88 @@ class JobCardSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    def validate_complaint_entries(self, entries):
+        complaint_ids = [
+            entry["complaint_item"]
+            for entry in entries
+            if "complaint_item" in entry
+        ]
+
+        if len(complaint_ids) != len(set(complaint_ids)):
+            raise serializers.ValidationError(
+                "The same complaint cannot be selected more than once."
+            )
+
+        valid_ids = set(
+            ComplaintItem.objects.filter(
+                id__in=complaint_ids,
+                is_active=True,
+                is_deleted=False,
+                category__is_active=True,
+                category__is_deleted=False,
+            ).values_list("id", flat=True)
+        )
+
+        invalid_ids = set(complaint_ids) - valid_ids
+
+        if invalid_ids:
+            raise serializers.ValidationError(
+                "One or more selected complaints are inactive or unavailable."
+            )
+
+        return entries
+
+
+    @transaction.atomic
+    def create(self, validated_data):
+        complaint_entries = validated_data.pop(
+            "complaint_entries",
+            [],
+        )
+
+        job_card = super().create(validated_data)
+
+        request = self.context.get("request")
+        created_by = request.user if request else None
+
+        for entry in complaint_entries:
+            complaint_item_id = entry.get("complaint_item")
+
+            if complaint_item_id:
+                complaint_item = ComplaintItem.objects.get(
+                    id=complaint_item_id,
+                    is_active=True,
+                    is_deleted=False,
+                    category__is_active=True,
+                    category__is_deleted=False,
+                )
+
+                JobComplaint.objects.create(
+                    job_card=job_card,
+                    complaint_item=complaint_item,
+                    complaint_name=complaint_item.name,
+                    malayalam_name=complaint_item.malayalam_name,
+                    is_custom=False,
+                    created_by=created_by,
+                )
+
+            else:
+                JobComplaint.objects.create(
+                    job_card=job_card,
+                    complaint_item=None,
+                    complaint_name=entry["custom_text"].strip(),
+                    malayalam_name="",
+                    is_custom=True,
+                    created_by=created_by,
+                )
+
+        return job_card
+
+
     class Meta:
         model = JobCard
 
+        
         fields = [
             "id",
             "job_card_number",
@@ -755,6 +885,8 @@ class JobCardSerializer(serializers.ModelSerializer):
             "expected_delivery_at",
             "status",
             "advisor_notes",
+            "complaints",
+            "complaint_entries",
             "created_by",
             "created_at",
             "updated_at",
@@ -979,8 +1111,19 @@ class ConsentDecisionSerializer(serializers.Serializer):
         allow_blank=True,
         max_length=1000,
     )
+class EstimateComplaintSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EstimateComplaint
+        fields = [
+            "id",
+            "complaint_name",
+            "malayalam_name",
+            "is_custom",
+        ]
+        read_only_fields = fields
 
 class EstimateItemSerializer(serializers.ModelSerializer):
+    
     class Meta:
         model = EstimateItem
         fields = [
@@ -1001,10 +1144,28 @@ class EstimateItemSerializer(serializers.ModelSerializer):
 
 class EstimateSerializer(serializers.ModelSerializer):
     items = EstimateItemSerializer(many=True, read_only=True)
-
+    complaints = EstimateComplaintSerializer(many=True, read_only=True)
     job_card_number = serializers.CharField(
         source="job_card.job_card_number",
         read_only=True,
+    )
+
+    customer_decision = serializers.CharField(
+        source="customer_decision.decision",
+        read_only=True,
+        allow_null=True,
+    )
+
+    customer_notes = serializers.CharField(
+        source="customer_decision.notes",
+        read_only=True,
+        allow_null=True,
+    )
+
+    customer_decision_recorded_at = serializers.DateTimeField(
+        source="customer_decision.recorded_at",
+        read_only=True,
+        allow_null=True,
     )
 
     class Meta:
@@ -1024,16 +1185,39 @@ class EstimateSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
             "items",
+            "complaints",
+            "customer_decision",
+            "customer_notes",
+            "customer_decision_recorded_at",
         ]
 
         read_only_fields = fields
 
+
 class PublicEstimateSerializer(serializers.ModelSerializer):
     items = EstimateItemSerializer(many=True, read_only=True)
-
+    complaints = EstimateComplaintSerializer(many=True, read_only=True)
     job_card_number = serializers.CharField(
         source="job_card.job_card_number",
         read_only=True,
+    )
+
+    customer_decision = serializers.CharField(
+        source="customer_decision.decision",
+        read_only=True,
+        allow_null=True,
+    )
+
+    customer_notes = serializers.CharField(
+        source="customer_decision.notes",
+        read_only=True,
+        allow_null=True,
+    )
+
+    customer_decision_recorded_at = serializers.DateTimeField(
+        source="customer_decision.recorded_at",
+        read_only=True,
+        allow_null=True,
     )
 
     class Meta:
@@ -1047,7 +1231,12 @@ class PublicEstimateSerializer(serializers.ModelSerializer):
             "tax_total",
             "grand_total",
             "created_at",
+
             "items",
+            "complaints",
+            "customer_decision",
+            "customer_notes",
+            "customer_decision_recorded_at",
         ]
 
         read_only_fields = fields

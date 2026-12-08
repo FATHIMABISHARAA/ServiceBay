@@ -23,10 +23,13 @@ class StaffSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "username",
+            "phone_number",
+
             "first_name",
             "last_name",
             "email",
             "role",
+            "phone_number",
             "max_discount_percentage",
             "is_active",
             "password",
@@ -85,3 +88,25 @@ class StaffSerializer(serializers.ModelSerializer):
         instance.save()
 
         return instance
+    def validate_phone_number(self, value):
+        if not value:
+            return None
+
+        value = value.strip()
+
+        if not value.isdigit() or not 10 <= len(value) <= 15:
+            raise serializers.ValidationError(
+                "Enter a valid phone number containing 10 to 15 digits."
+            )
+
+        queryset = User.objects.filter(phone_number=value)
+
+        if self.instance:
+            queryset = queryset.exclude(pk=self.instance.pk)
+
+        if queryset.exists():
+            raise serializers.ValidationError(
+                "This phone number is already assigned to another staff member."
+            )
+
+        return value

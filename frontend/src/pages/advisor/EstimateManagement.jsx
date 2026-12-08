@@ -1,7 +1,14 @@
 
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowLeft, FileText, Send, RefreshCw } from 'lucide-react'
+import {
+  ArrowLeft,
+  FileText,
+  Send,
+  RefreshCw,
+  Copy,
+  Check,
+} from 'lucide-react'
 import api from '../../api/axios'
 
 export default function EstimateManagement() {
@@ -9,6 +16,7 @@ export default function EstimateManagement() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [sendingId, setSendingId] = useState(null)
+  const [copiedId, setCopiedId] = useState(null)
   const [message, setMessage] = useState('')
 
   async function fetchEstimates() {
@@ -52,6 +60,21 @@ export default function EstimateManagement() {
     }
   }
 
+  async function handleCopyLink(estimate) {
+    try {
+      const customerLink =
+        `${window.location.origin}/public/estimates/${estimate.public_token}`
+
+      await navigator.clipboard.writeText(customerLink)
+
+      setCopiedId(estimate.id)
+      setMessage('Customer link copied successfully.')
+      setError('')
+    } catch {
+      setError('Unable to copy customer link.')
+    }
+  }
+
   function formatAmount(amount) {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
@@ -60,7 +83,15 @@ export default function EstimateManagement() {
   }
 
   function formatDate(date) {
+    if (!date) return '—'
+
     return new Date(date).toLocaleDateString('en-IN')
+  }
+
+  function formatDateTime(date) {
+    if (!date) return '—'
+
+    return new Date(date).toLocaleString('en-IN')
   }
 
   const statusStyles = {
@@ -68,6 +99,11 @@ export default function EstimateManagement() {
     SENT: 'bg-blue-100 text-blue-700',
     APPROVED: 'bg-green-100 text-green-700',
     DECLINED: 'bg-red-100 text-red-700',
+  }
+
+  const decisionStyles = {
+    APPROVED: 'text-green-700',
+    DECLINED: 'text-red-700',
   }
 
   return (
@@ -87,7 +123,7 @@ export default function EstimateManagement() {
               Estimate Management
             </h1>
             <p className="mt-2 text-slate-600">
-              View estimates and send draft estimates to customers.
+              View estimates, send them to customers and track their decisions.
             </p>
           </div>
 
@@ -141,6 +177,9 @@ export default function EstimateManagement() {
                     <th className="px-6 py-4">Date</th>
                     <th className="px-6 py-4">Total</th>
                     <th className="px-6 py-4">Status</th>
+                    <th className="px-6 py-4">Customer Decision</th>
+                    <th className="px-6 py-4">Customer Remarks</th>
+                    <th className="px-6 py-4">Decision Date</th>
                     <th className="px-6 py-4">Action</th>
                   </tr>
                 </thead>
@@ -165,9 +204,41 @@ export default function EstimateManagement() {
                       </td>
 
                       <td className="px-6 py-4">
-                        <span className={`rounded-full px-3 py-1 text-xs font-semibold ${statusStyles[estimate.status] || 'bg-slate-100 text-slate-700'}`}>
+                        <span
+                          className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                            statusStyles[estimate.status] ||
+                            'bg-slate-100 text-slate-700'
+                          }`}
+                        >
                           {estimate.status}
                         </span>
+                      </td>
+
+                      <td className="px-6 py-4">
+                        {estimate.customer_decision ? (
+                          <span
+                            className={`font-semibold ${
+                              decisionStyles[estimate.customer_decision] ||
+                              'text-slate-700'
+                            }`}
+                          >
+                            {estimate.customer_decision}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">
+                            Pending
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="max-w-xs px-6 py-4 text-slate-600">
+                        {estimate.customer_notes || '—'}
+                      </td>
+
+                      <td className="px-6 py-4 text-slate-600">
+                        {formatDateTime(
+                          estimate.customer_decision_recorded_at
+                        )}
                       </td>
 
                       <td className="px-6 py-4">
@@ -175,15 +246,27 @@ export default function EstimateManagement() {
                           <button
                             onClick={() => handleSend(estimate.id)}
                             disabled={sendingId === estimate.id}
-                            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                           >
                             <Send size={14} />
-                            {sendingId === estimate.id ? 'Sending...' : 'Send to Customer'}
+                            {sendingId === estimate.id
+                              ? 'Sending...'
+                              : 'Send to Customer'}
                           </button>
                         ) : (
-                          <span className="text-xs text-slate-400">
-                            No action available
-                          </span>
+                          <button
+                            onClick={() => handleCopyLink(estimate)}
+                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200"
+                          >
+                            {copiedId === estimate.id ? (
+                              <Check size={14} />
+                            ) : (
+                              <Copy size={14} />
+                            )}
+                            {copiedId === estimate.id
+                              ? 'Copied'
+                              : 'Copy Customer Link'}
+                          </button>
                         )}
                       </td>
                     </tr>

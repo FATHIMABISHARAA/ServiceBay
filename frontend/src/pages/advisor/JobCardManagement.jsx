@@ -33,9 +33,11 @@ const initialForm = {
     first_aid_kit: false,
     floor_mats: false,
   },
-  expected_delivery_at: '',
-  advisor_notes: '',
+    expected_delivery_at: '',
+    advisor_notes: '',
+    complaint_entries: [],
 }
+
 
 const initialPhotos = {
   FRONT: null,
@@ -49,7 +51,11 @@ function JobCardManagement() {
   const [customers, setCustomers] = useState([])
   const [vehicles, setVehicles] = useState([])
   const [jobCards, setJobCards] = useState([])
-
+  const [complaintCategories, setComplaintCategories] = useState([])
+  const [complaintItems, setComplaintItems] = useState([])
+  const [complaintSearch, setComplaintSearch] = useState('')
+  const [customComplaint, setCustomComplaint] = useState('')
+  const [complaintLoading, setComplaintLoading] = useState(false)
   const [form, setForm] = useState(initialForm)
   const [photoFiles, setPhotoFiles] = useState(initialPhotos)
   const [photoPreviews, setPhotoPreviews] = useState({})
@@ -74,16 +80,34 @@ function JobCardManagement() {
 
   const fetchData = useCallback(async () => {
     try {
-      const [customerRes, vehicleRes, jobCardRes] = await Promise.all([
+            const [
+        customerRes,
+        vehicleRes,
+        jobCardRes,
+        categoryRes,
+        complaintRes,
+      ] = await Promise.all([
         api.get('/workshop/customers/'),
         api.get('/workshop/vehicles/'),
         api.get('/workshop/job-cards/'),
+        api.get('/workshop/complaint-categories/'),
+        api.get('/workshop/complaint-items/'),
       ])
 
       setCustomers(customerRes.data.results || customerRes.data)
       setVehicles(vehicleRes.data.results || vehicleRes.data)
       setJobCards(jobCardRes.data.results || jobCardRes.data)
-      setError('')
+
+      setComplaintCategories(
+        (categoryRes.data.results || categoryRes.data)
+          .filter((category) => category.is_active && !category.is_deleted)
+      )
+
+      setComplaintItems(
+        (complaintRes.data.results || complaintRes.data)
+          .filter((item) => item.is_active && !item.is_deleted)
+      )
+
     } catch (err) {
       console.error(
         'Fetch job card data failed:',
@@ -150,7 +174,53 @@ function JobCardManagement() {
       ...(name === 'customer' ? { vehicle: '' } : {}),
     }))
   }
+  const toggleComplaint = (complaint) => {
+    setForm((previous) => {
+      const selected = previous.complaint_entries || []
 
+      const alreadySelected = selected.some(
+        (entry) => Number(entry.complaint_item) === Number(complaint.id)
+      )
+
+      return {
+        ...previous,
+        complaint_entries: alreadySelected
+          ? selected.filter(
+              (entry) =>
+                Number(entry.complaint_item) !== Number(complaint.id)
+            )
+          : [
+              ...selected,
+              { complaint_item: complaint.id },
+            ],
+      }
+    })
+  }
+
+  const addCustomComplaint = () => {
+    const value = customComplaint.trim()
+
+    if (!value) return
+
+    setForm((previous) => ({
+      ...previous,
+      complaint_entries: [
+        ...(previous.complaint_entries || []),
+        { custom_text: value },
+      ],
+    }))
+
+    setCustomComplaint('')
+  }
+
+  const removeComplaint = (index) => {
+    setForm((previous) => ({
+      ...previous,
+      complaint_entries: previous.complaint_entries.filter(
+        (_, itemIndex) => itemIndex !== index
+      ),
+    }))
+  }
   const handlePhotoChange = (type, file) => {
     // Revoke the previous preview URL for this photo.
     const previousUrl = previewUrlsRef.current[type]
@@ -284,6 +354,13 @@ function JobCardManagement() {
     setSuccess('')
 
     try {
+      // At least one complaint is required for a new job card.
+      if (
+        !jobCardId &&
+        (!form.complaint_entries || form.complaint_entries.length === 0)
+      ) {
+        throw new Error('Please select or add at least one customer complaint.')
+      }
       // Validate photos before creating a new job card.
       if (!jobCardId) {
         const missingPhoto = requiredPhotoTypes.find(
@@ -752,6 +829,199 @@ function JobCardManagement() {
               disabled={saving}
             />
           </div>
+
+          {/* CUSTOMER COMPLAINTS */}
+
+          <div className="space-y-4 rounded-xl border p-4">
+            <div>
+              <h3 className="font-semibold text-gray-800">
+                Customer Complaints *
+              </h3>
+              <p className="mt-1 text-xs text-gray-500">
+                Select all complaints reported by the customer.
+              </p>
+            </div>
+
+            {/* SEARCH COMPLAINTS */}
+
+            <input
+              type="text"
+              value={complaintSearch}
+              onChange={(e) => setComplaintSearch(e.target.value)}
+              disabled={Boolean(pendingJobCardId)}
+              placeholder="Search in English or Malayalam..."
+              className="w-full rounded-lg border px-3 py-2 text-sm"
+            />
+
+            {/* COMPLAINTS GROUPED BY CATEGORY */}
+
+            <div className="max-h-72 space-y-4 overflow-y-auto rounded-lg bg-gray-50 p-3">
+              {complaintCategories.map((category) => {
+                const categoryItems = complaintItems.filter((item) => {
+                  const matchesCategory =
+                    String(item.category) === String(category.id)
+
+                  const query = complaintSearch.trim().toLowerCase()
+
+                  const matchesSearch =
+                    !query ||
+                    item.name?.toLowerCase().includes(query) ||
+                    item.malayalam_name?.toLowerCase().includes(query) ||
+                    category.name?.toLowerCase().includes(query)
+
+                  return matchesCategory && matchesSearch
+                })
+
+                if (categoryItems.length === 0) return null
+
+                return (
+                  <div key={category.id}>
+                    <h4 className="mb-2 text-sm font-semibold text-gray-700">
+                      {category.name}
+                    </h4>
+
+                    <div className="space-y-2">
+                      {categoryItems.map((item) => {
+                        const checked = form.complaint_entries.some(
+                          (entry) =>
+                            Number(entry.complaint_item) === Number(item.id)
+                        )
+
+                        return (
+                          <label
+                            key={item.id}
+                            className="flex cursor-pointer items-start gap-3 rounded-lg border bg-white p-3"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={Boolean(pendingJobCardId)}
+                              onChange={() => toggleComplaint(item)}
+                              className="mt-1 h-4 w-4 accent-blue-600"
+                            />
+
+                            <span className="text-sm text-gray-700">
+                              <span className="block font-medium">
+                                {item.name}
+                              </span>
+
+                              {item.malayalam_name && (
+                                <span className="mt-1 block text-gray-500">
+                                  {item.malayalam_name}
+                                </span>
+                              )}
+                            </span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              })}
+
+              {complaintItems.filter((item) => {
+                const query = complaintSearch.trim().toLowerCase()
+
+                return (
+                  !query ||
+                  item.name?.toLowerCase().includes(query) ||
+                  item.malayalam_name?.toLowerCase().includes(query)
+                )
+              }).length === 0 && (
+                <p className="py-3 text-center text-sm text-gray-500">
+                  No matching complaints found.
+                </p>
+              )}
+            </div>
+
+            {/* CUSTOM COMPLAINT */}
+
+            <div>
+              <label className="mb-2 block text-sm font-medium text-gray-700">
+                Other Complaint
+              </label>
+
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="text"
+                  value={customComplaint}
+                  onChange={(e) => setCustomComplaint(e.target.value)}
+                  disabled={Boolean(pendingJobCardId)}
+                  maxLength={200}
+                  placeholder="Enter another complaint..."
+                  className="min-w-0 flex-1 rounded-lg border px-3 py-2 text-sm"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      addCustomComplaint()
+                    }
+                  }}
+                />
+
+                <button
+                  type="button"
+                  onClick={addCustomComplaint}
+                  disabled={
+                    Boolean(pendingJobCardId) || !customComplaint.trim()
+                  }
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  Add Complaint
+                </button>
+              </div>
+            </div>
+
+            {/* SELECTED COMPLAINTS */}
+
+            <div>
+              <h4 className="mb-2 text-sm font-semibold text-gray-700">
+                Selected Complaints (
+                {form.complaint_entries.length})
+              </h4>
+
+              {form.complaint_entries.length === 0 ? (
+                <p className="text-sm text-gray-500">
+                  No complaints selected yet.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {form.complaint_entries.map((entry, index) => {
+                    const selectedItem = entry.complaint_item
+                      ? complaintItems.find(
+                          (item) =>
+                            Number(item.id) === Number(entry.complaint_item)
+                        )
+                      : null
+
+                    const label =
+                      selectedItem?.name || entry.custom_text
+
+                    return (
+                      <div
+                        key={`${entry.complaint_item || 'custom'}-${index}`}
+                        className="flex items-center justify-between gap-3 rounded-lg border bg-blue-50 px-3 py-2"
+                      >
+                        <span className="text-sm text-gray-700">
+                          {label}
+                        </span>
+
+                        {!pendingJobCardId && (
+                          <button
+                            type="button"
+                            onClick={() => removeComplaint(index)}
+                            className="text-sm font-medium text-red-600 hover:text-red-700"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
 
           {/* ADVISOR NOTES */}
 

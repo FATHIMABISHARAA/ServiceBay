@@ -13,6 +13,8 @@ import api from '../../api/axios'
 
 const emptyForm = {
   username: '',
+  phone_number: '',
+
   first_name: '',
   last_name: '',
   email: '',
@@ -99,6 +101,7 @@ export default function StaffManagement() {
     setEditingId(person.id)
     setForm({
       username: person.username || '',
+      phone_number: person.phone_number || '',
       first_name: person.first_name || '',
       last_name: person.last_name || '',
       email: person.email || '',
@@ -109,7 +112,6 @@ export default function StaffManagement() {
     setError('')
     setShowForm(true)
   }
-
   function closeForm() {
     setShowForm(false)
     setEditingId(null)
@@ -214,7 +216,7 @@ export default function StaffManagement() {
   }
 }
   const filteredStaff = staff.filter((person) => {
-    const text = `${person.username} ${person.first_name} ${person.last_name} ${person.email} ${person.role}`
+    const text = `${person.username} ${person.phone_number || ''} ${person.first_name} ${person.last_name} ${person.email} ${person.role}`
       .toLowerCase()
 
     return text.includes(search.toLowerCase())
@@ -290,6 +292,7 @@ export default function StaffManagement() {
               <thead className="bg-slate-50 text-slate-600">
                 <tr>
                   <th className="p-4 font-semibold">Username</th>
+                  <th className="p-4 font-semibold">Phone Number</th>
                   <th className="p-4 font-semibold">Full Name</th>
                   <th className="p-4 font-semibold">Email</th>
                   <th className="p-4 font-semibold">Role</th>
@@ -303,6 +306,10 @@ export default function StaffManagement() {
                   <tr key={person.id} className="border-t border-slate-100">
                     <td className="p-4 font-medium text-slate-800">
                       {person.username}
+                    </td>
+
+                    <td className="p-4 text-slate-600">
+                      {person.phone_number || '—'}
                     </td>
 
                     <td className="p-4 text-slate-600">
@@ -405,6 +412,13 @@ export default function StaffManagement() {
                   value={form.username}
                   onChange={handleChange}
                   required
+                />
+                <FormField
+                  label="Phone Number"
+                  name="phone_number"
+                  value={form.phone_number}
+                  onChange={handleChange}
+                  placeholder="Enter phone number (10–15 digits)"
                 />
 
                 <FormField
