@@ -88,8 +88,21 @@ function PublicEstimate() {
 
   if (error && !estimate) {
     return (
-      <div className="p-10 text-center text-red-600">
-        {error}
+      <div className="min-h-screen bg-gray-100 flex items-center justify-center px-4">
+        <div className="max-w-md rounded-xl bg-white p-8 text-center shadow">
+          <h2 className="text-xl font-bold text-gray-800">
+            Estimate Unavailable
+          </h2>
+
+          <p className="mt-3 text-gray-600">
+            This estimate is no longer available for customer review.
+            It may have been replaced by a newer version or its link may be invalid.
+          </p>
+
+          <p className="mt-3 text-sm text-gray-500">
+            Please contact the workshop for the latest estimate.
+          </p>
+        </div>
       </div>
     )
   }
@@ -107,6 +120,10 @@ function PublicEstimate() {
 
           <p className="mt-2 text-sm text-gray-500">
             Estimate: {estimate.estimate_number}
+          </p>
+
+          <p className="text-sm text-gray-500">
+            Version: {estimate.version}
           </p>
 
           <p className="text-sm text-gray-500">

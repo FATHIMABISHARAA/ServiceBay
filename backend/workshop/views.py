@@ -68,7 +68,22 @@ from .serializers import (
     PublicEstimateSerializer,
 )
 
+from io import BytesIO
+from xml.sax.saxutils import escape
+from django.http import FileResponse
 
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 class WorkshopSettingsView(generics.RetrieveUpdateAPIView):
     serializer_class = WorkshopSettingsSerializer
@@ -1102,6 +1117,114 @@ class JobWorkItemListCreateView(generics.ListCreateAPIView):
             )
 
 
+    
+
+
+class JobWorkItemDetailView(generics.RetrieveUpdateAPIView):
+    serializer_class = JobWorkItemSerializer
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+    lookup_url_kwarg = "item_id"
+
+    def get_queryset(self):
+        return JobWorkItem.objects.filter(
+            job_card_id=self.kwargs["job_card_id"]
+        ).select_related(
+            "job_card",
+            "service_item",
+        )
+
+    def perform_update(self, serializer):
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=self.kwargs["job_card_id"],
+            )
+            validate_worksheet_job_card(job_card)
+
+            item = get_object_or_404(
+                JobWorkItem.objects.select_for_update(),
+                pk=self.kwargs["item_id"],
+                job_card=job_card,
+            )
+
+            old_quantity = item.quantity
+            old_discount = item.discount_amount
+            old_status = item.consent_status
+
+            new_quantity = serializer.validated_data.get(
+                "quantity", old_quantity
+            )
+            new_discount = serializer.validated_data.get(
+                "discount_amount", old_discount
+            )
+
+            price_changed = (
+                new_quantity != old_quantity
+                or new_discount != old_discount
+            )
+
+            validate_item_discount(
+                self.request.user,
+                new_quantity * item.labour_rate,
+                new_discount,
+            )
+
+            if price_changed and old_status == "APPROVED":
+                serializer.save(
+                    consent_status=JobWorkItem.ConsentStatus.PENDING
+                )
+                item.refresh_from_db()
+
+                ConsentLog.objects.create(
+                    job_card=job_card,
+                    item_type=ConsentLog.ItemType.WORK,
+                    work_item=item,
+                    decision=None,
+                    event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+                    quantity=item.quantity,
+                    unit_price=item.labour_rate,
+                    discount_amount=item.discount_amount,
+                    notes=(
+                        "Approved work item pricing changed. "
+                        "Fresh customer consent is required."
+                    ),
+                    recorded_by=self.request.user,
+                )
+
+                linked_parts = JobPartItem.objects.select_for_update().filter(
+                    job_card=job_card,
+                    work_item=item,
+                )
+
+                for part in linked_parts:
+                    if part.consent_status == "PENDING":
+                        continue
+
+                    ConsentLog.objects.create(
+                        job_card=job_card,
+                        item_type=ConsentLog.ItemType.PART,
+                        part_item=part,
+                        decision=None,
+                        event_type=(
+                            ConsentLog.EventType.RECONSENT_REQUIRED
+                        ),
+                        quantity=part.quantity,
+                        unit_price=part.unit_price,
+                        discount_amount=part.discount_amount,
+                        notes=(
+                            "Parent work item pricing changed. "
+                            "Fresh customer consent is required."
+                        ),
+                        recorded_by=self.request.user,
+                    )
+
+                    part.consent_status = JobPartItem.ConsentStatus.PENDING
+                    part.save(
+                        update_fields=["consent_status", "updated_at"]
+                    )
+            else:
+                serializer.save()
+
 class JobPartItemListCreateView(generics.ListCreateAPIView):
 
     serializer_class = JobPartItemSerializer
@@ -1119,6 +1242,8 @@ class JobPartItemListCreateView(generics.ListCreateAPIView):
         ).select_related(
             "job_card",
             "part",
+            "work_item",
+
         ).order_by("created_at")
 
     def perform_create(self, serializer):
@@ -1134,7 +1259,17 @@ class JobPartItemListCreateView(generics.ListCreateAPIView):
 
             part = serializer.validated_data["part"]
             quantity = serializer.validated_data["quantity"]
+            work_item = serializer.validated_data.get("work_item")
 
+            if work_item:
+                work_item = get_object_or_404(
+                    JobWorkItem.objects.select_for_update(),
+                    pk=work_item.pk,
+                    job_card=job_card,
+                )
+                consent_status = work_item.consent_status
+            else:
+                consent_status = JobPartItem.ConsentStatus.PENDING
             discount_amount = serializer.validated_data.get(
                 "discount_amount",
                 Decimal("0.00"),
@@ -1152,8 +1287,10 @@ class JobPartItemListCreateView(generics.ListCreateAPIView):
 
             serializer.save(
                 job_card=job_card,
+                work_item=work_item,
                 unit_price=unit_price,
                 tax_percentage=part.tax_rate,
+                consent_status=consent_status,
             )
 
 
@@ -1166,6 +1303,9 @@ class JobItemConsentView(APIView):
 
         decision = serializer.validated_data["decision"]
         notes = serializer.validated_data.get("notes", "")
+
+        consent_channel = serializer.validated_data["consent_channel"]
+        consenting_person = serializer.validated_data["consenting_person"]
 
         if item_type not in ["work", "part"]:
             raise ValidationError({
@@ -1180,12 +1320,15 @@ class JobItemConsentView(APIView):
 
             validate_worksheet_job_card(job_card)
 
+            linked_parts_updated = 0
+
             if item_type == "work":
                 item = get_object_or_404(
                     JobWorkItem.objects.select_for_update(),
                     pk=item_id,
                     job_card=job_card,
                 )
+
                 unit_price = item.labour_rate
                 log_item_type = ConsentLog.ItemType.WORK
 
@@ -1195,14 +1338,26 @@ class JobItemConsentView(APIView):
                     pk=item_id,
                     job_card=job_card,
                 )
+
+                if item.work_item_id is not None:
+                    raise ValidationError({
+                        "consent": (
+                            "This part inherits consent from its parent "
+                            "work item and cannot be decided independently."
+                        )
+                    })
+
                 unit_price = item.unit_price
                 log_item_type = ConsentLog.ItemType.PART
 
             if item.consent_status != "PENDING":
                 raise ValidationError({
-                    "consent": "Only pending items can receive a consent decision."
+                    "consent": (
+                        "Only pending items can receive a consent decision."
+                    )
                 })
 
+            # Record the decision for the selected item.
             ConsentLog.objects.create(
                 job_card=job_card,
                 work_item=item if item_type == "work" else None,
@@ -1213,20 +1368,61 @@ class JobItemConsentView(APIView):
                 unit_price=unit_price,
                 discount_amount=item.discount_amount,
                 notes=notes,
+                consent_channel=consent_channel,
+                consenting_person=consenting_person,
+                consent_round=1,
                 recorded_by=request.user,
             )
 
             item.consent_status = decision
             item.save(update_fields=["consent_status", "updated_at"])
 
+            # Linked parts inherit the parent's consent decision.
+            if item_type == "work":
+                linked_parts = list(
+                    JobPartItem.objects.select_for_update().filter(
+                        job_card=job_card,
+                        work_item=item,
+                    )
+                )
+
+                for part in linked_parts:
+                    if part.consent_status == decision:
+                        continue
+
+                    ConsentLog.objects.create(
+                        job_card=job_card,
+                        part_item=part,
+                        item_type=ConsentLog.ItemType.PART,
+                        decision=decision,
+                        quantity=part.quantity,
+                        unit_price=part.unit_price,
+                        discount_amount=part.discount_amount,
+                        notes=(
+                            "Consent inherited from parent work item. "
+                            + notes
+                        ).strip(),
+                        consent_channel=consent_channel,
+                        consenting_person=consenting_person,
+                        consent_round=1,
+                        recorded_by=request.user,
+                        )
+                        
+
+                    part.consent_status = decision
+                    part.save(
+                        update_fields=["consent_status", "updated_at"]
+                    )
+
+                    linked_parts_updated += 1
+
         return Response({
             "message": "Consent decision recorded successfully.",
             "item_type": item_type,
             "item_id": item.id,
             "consent_status": item.consent_status,
+            "linked_parts_updated": linked_parts_updated,
         })
-
-
 
 class EstimateGenerateView(APIView):
     permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
@@ -1245,15 +1441,7 @@ class EstimateGenerateView(APIView):
                     "An estimate can only be generated for a received or worksheet job card."
                 )
 
-            existing_estimate = Estimate.objects.filter(
-                job_card=job_card,
-            ).exists()
-
-            if existing_estimate:
-                raise ValidationError(
-                    "An estimate already exists for this job card. "
-                    "A new estimate cannot be generated."
-                )
+            
 
             work_items = list(
                 JobWorkItem.objects.filter(
@@ -1274,12 +1462,20 @@ class EstimateGenerateView(APIView):
                     "At least one approved work item or part is required."
                 )
 
-            estimate_count = Estimate.objects.filter(
-                job_card=job_card
-            ).count()
+            latest_estimate = (
+                Estimate.objects.filter(job_card=job_card)
+                .order_by("-version")
+                .first()
+            )
+
+            next_version = (
+                latest_estimate.version + 1
+                if latest_estimate
+                else 1
+            )
 
             estimate_number = (
-                f"EST-{job_card.job_card_number}-{estimate_count + 1:03d}"
+                f"EST-{job_card.job_card_number}-{next_version:03d}"
             )
 
             subtotal = Decimal("0.00")
@@ -1370,6 +1566,7 @@ class EstimateGenerateView(APIView):
             # Create estimate once with final calculated totals.
             estimate = Estimate.objects.create(
                 estimate_number=estimate_number,
+                version=next_version,
                 job_card=job_card,
                 created_by=request.user,
                 subtotal=subtotal,
@@ -1400,7 +1597,18 @@ class EstimateGenerateView(APIView):
                     job_card=job_card
                 ).order_by("created_at", "id")
             ])
+            # Supersede all previous active estimates for this job card.
+            previous_estimates = (
+                Estimate.objects.select_for_update()
+                .filter(job_card=job_card)
+                .exclude(pk=estimate.pk)
+                .exclude(status=Estimate.Status.SUPERSEDED)
+                .order_by("-version")
+            )
 
+            for previous_estimate in previous_estimates:
+                previous_estimate.status = Estimate.Status.SUPERSEDED
+                previous_estimate.save(update_fields=["status", "updated_at"])
         return Response(
             EstimateSerializer(estimate).data,
             status=status.HTTP_201_CREATED,
@@ -1448,6 +1656,460 @@ class EstimateSendView(APIView):
             status=status.HTTP_200_OK,
         )
 
+
+
+class EstimatePDFView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def get(self, request, estimate_id):
+        estimate = get_object_or_404(
+            Estimate.objects.select_related(
+                "job_card__customer",
+                "job_card__vehicle__vehicle_model__make",
+            ).prefetch_related(
+                "items",
+                "complaints",
+            ),
+            pk=estimate_id,
+        )
+
+        job_card = estimate.job_card
+        customer = job_card.customer
+        vehicle = job_card.vehicle
+        vehicle_model = vehicle.vehicle_model
+        settings = WorkshopSettings.objects.first()
+
+        buffer = BytesIO()
+
+        document = SimpleDocTemplate(
+            buffer,
+            pagesize=A4,
+            rightMargin=18 * mm,
+            leftMargin=18 * mm,
+            topMargin=18 * mm,
+            bottomMargin=18 * mm,
+            title=f"Estimate {estimate.estimate_number}",
+            author="ServiceBay",
+        )
+
+        styles = getSampleStyleSheet()
+
+        title_style = ParagraphStyle(
+            "EstimateTitle",
+            parent=styles["Title"],
+            fontSize=19,
+            alignment=TA_CENTER,
+            textColor=colors.HexColor("#17365D"),
+            spaceAfter=8,
+        )
+
+        heading_style = ParagraphStyle(
+            "EstimateHeading",
+            parent=styles["Heading2"],
+            fontSize=11,
+            textColor=colors.HexColor("#17365D"),
+            spaceBefore=12,
+            spaceAfter=6,
+        )
+
+        normal_style = ParagraphStyle(
+            "EstimateNormal",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=12,
+        )
+
+        small_style = ParagraphStyle(
+            "EstimateSmall",
+            parent=normal_style,
+            fontSize=7,
+            leading=9,
+        )
+
+        def safe_text(value):
+            return escape(str(value or ""))
+
+        def money(value):
+            return f"Rs. {Decimal(str(value or 0)):,.2f}"
+
+        story = []
+
+        # Workshop details
+        workshop_name = (
+            settings.workshop_name
+            if settings
+            else "ServiceBay Workshop"
+        )
+
+        story.append(
+            Paragraph(safe_text(workshop_name), title_style)
+        )
+
+        if settings:
+            if settings.address:
+                story.append(
+                    Paragraph(
+                        safe_text(settings.address),
+                        normal_style,
+                    )
+                )
+
+            contact_parts = []
+
+            if settings.phone:
+                contact_parts.append(
+                    f"Phone: {safe_text(settings.phone)}"
+                )
+
+            if settings.email:
+                contact_parts.append(
+                    f"Email: {safe_text(settings.email)}"
+                )
+
+            if contact_parts:
+                story.append(
+                    Paragraph(
+                        " | ".join(contact_parts),
+                        normal_style,
+                    )
+                )
+
+        story.append(Spacer(1, 12))
+
+        # Estimate heading
+        story.append(
+            Paragraph("ESTIMATE", title_style)
+        )
+
+        estimate_details = [
+            ["Estimate Number", safe_text(estimate.estimate_number)],
+            ["Version", str(estimate.version)],
+            ["Date", estimate.created_at.strftime("%d %b %Y, %I:%M %p")],
+            ["Status", safe_text(estimate.get_status_display())],
+            ["Job Card", safe_text(job_card.job_card_number)],
+        ]
+
+        details_table = Table(
+            estimate_details,
+            colWidths=[38 * mm, 130 * mm],
+        )
+
+        details_table.setStyle(
+            TableStyle([
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#EAF0F6")),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CCCCCC")),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ])
+        )
+
+        story.append(details_table)
+
+        # Customer details
+        story.append(
+            Paragraph("CUSTOMER DETAILS", heading_style)
+        )
+
+        customer_details = [
+            ["Name", safe_text(customer.name)],
+            ["Phone", safe_text(customer.phone)],
+            ["Alternate Phone", safe_text(customer.alternate_phone)],
+            ["Email", safe_text(customer.email)],
+            ["Address", safe_text(customer.address)],
+        ]
+
+        customer_table = Table(
+            customer_details,
+            colWidths=[38 * mm, 130 * mm],
+        )
+
+        customer_table.setStyle(
+            TableStyle([
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ])
+        )
+
+        story.append(customer_table)
+
+        # Vehicle details
+        story.append(
+            Paragraph("VEHICLE DETAILS", heading_style)
+        )
+
+        vehicle_details = [
+            ["Registration Number", safe_text(vehicle.registration_number)],
+            [
+                "Make / Model",
+                safe_text(
+                    f"{vehicle_model.make.name} / {vehicle_model.name}"
+                ),
+            ],
+            ["Vehicle Segment", safe_text(vehicle_model.get_vehicle_segment_display())],
+            ["Odometer Reading", f"{job_card.odometer_reading:,} km"],
+            ["Fuel Level", f"{job_card.fuel_level_percent}%"],
+        ]
+
+        vehicle_table = Table(
+            vehicle_details,
+            colWidths=[38 * mm, 130 * mm],
+        )
+
+        vehicle_table.setStyle(
+            TableStyle([
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ])
+        )
+
+        story.append(vehicle_table)
+
+        # Customer complaints snapshot
+        story.append(
+            Paragraph("CUSTOMER COMPLAINTS", heading_style)
+        )
+
+        complaints = list(estimate.complaints.all())
+
+        if complaints:
+            complaint_data = [["#", "Complaint"]]
+
+            for index, complaint in enumerate(complaints, start=1):
+                complaint_text = safe_text(complaint.complaint_name)
+
+                if complaint.malayalam_name:
+                    complaint_text += (
+                        "<br/>"
+                        + safe_text(complaint.malayalam_name)
+                    )
+
+                complaint_data.append([
+                    str(index),
+                    Paragraph(complaint_text, small_style),
+                ])
+
+            complaint_table = Table(
+                complaint_data,
+                colWidths=[12 * mm, 156 * mm],
+                repeatRows=1,
+            )
+
+            complaint_table.setStyle(
+                TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17365D")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("FONTSIZE", (0, 0), (-1, -1), 8),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ])
+            )
+
+            story.append(complaint_table)
+        else:
+            story.append(
+                Paragraph("No complaint records available.", normal_style)
+            )
+
+        # Approved estimate item snapshots
+        story.append(
+            Paragraph("APPROVED SERVICES AND PARTS", heading_style)
+        )
+
+        item_data = [[
+            "#",
+            "Type",
+            "Description",
+            "Qty",
+            "Unit Price",
+            "Tax %",
+            "Line Total",
+        ]]
+
+        for index, item in enumerate(estimate.items.all(), start=1):
+            item_data.append([
+                str(index),
+                safe_text(item.get_item_type_display()),
+                Paragraph(safe_text(item.description), small_style),
+                str(item.quantity),
+                money(item.unit_price),
+                f"{item.tax_percentage}%",
+                money(item.line_total),
+            ])
+
+        items_table = Table(
+            item_data,
+            colWidths=[
+                8 * mm,
+                18 * mm,
+                57 * mm,
+                15 * mm,
+                25 * mm,
+                17 * mm,
+                28 * mm,
+            ],
+            repeatRows=1,
+        )
+
+        items_table.setStyle(
+            TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17365D")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 7),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("ALIGN", (3, 1), (-1, -1), "RIGHT"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ])
+        )
+
+        story.append(items_table)
+
+        # Advised work not included in the estimate
+        story.append(
+            Paragraph("ADVISED / NOT APPROVED WORK", heading_style)
+        )
+
+        advised_work = list(
+            job_card.work_items.exclude(
+                consent_status=JobWorkItem.ConsentStatus.APPROVED
+            ).select_related("service_item")
+        )
+
+        advised_parts = list(
+            job_card.part_items.exclude(
+                consent_status=JobPartItem.ConsentStatus.APPROVED
+            ).select_related("part")
+        )
+
+        advised_data = [
+            ["Type", "Description", "Qty", "Consent Status"]
+        ]
+
+        for item in advised_work:
+            advised_data.append([
+                "Service",
+                Paragraph(safe_text(item.service_item.name), small_style),
+                str(item.quantity),
+                safe_text(item.get_consent_status_display()),
+            ])
+
+        for item in advised_parts:
+            advised_data.append([
+                "Part",
+                Paragraph(safe_text(item.part.name), small_style),
+                str(item.quantity),
+                safe_text(item.get_consent_status_display()),
+            ])
+
+        if len(advised_data) > 1:
+            advised_table = Table(
+                advised_data,
+                colWidths=[
+                    25 * mm,
+                    85 * mm,
+                    20 * mm,
+                    48 * mm,
+                ],
+                repeatRows=1,
+            )
+
+            advised_table.setStyle(
+                TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#666666")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("FONTSIZE", (0, 0), (-1, -1), 8),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ])
+            )
+
+            story.append(advised_table)
+        else:
+            story.append(
+                Paragraph("No pending, declined, or deferred work.", normal_style)
+            )
+        
+
+        # Estimate totals
+        story.append(Spacer(1, 12))
+
+        totals_data = [
+            ["Subtotal", money(estimate.subtotal)],
+            ["Discount", money(estimate.discount_total)],
+            ["Tax", money(estimate.tax_total)],
+            ["Grand Total", money(estimate.grand_total)],
+        ]
+
+        totals_table = Table(
+            totals_data,
+            colWidths=[38 * mm, 45 * mm],
+            hAlign="RIGHT",
+        )
+
+        totals_table.setStyle(
+            TableStyle([
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 9),
+                ("FONTNAME", (0, 3), (-1, 3), "Helvetica-Bold"),
+                ("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#EAF0F6")),
+                ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+                ("LINEABOVE", (0, 3), (-1, 3), 1, colors.HexColor("#17365D")),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ])
+        )
+
+        story.append(totals_table)
+
+        story.append(Spacer(1, 20))
+
+        story.append(
+            Paragraph(
+                "This document is generated from the saved estimate version. "
+                "Only the services and parts listed above are included in "
+                "this estimate.",
+                small_style,
+            )
+        )
+
+        document.build(story)
+
+        buffer.seek(0)
+
+        filename = (
+            f"{estimate.estimate_number}-v{estimate.version}.pdf"
+        )
+
+        return FileResponse(
+            buffer,
+            as_attachment=True,
+            filename=filename,
+            content_type="application/pdf",
+        )
+
 class PublicEstimateDetailView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -1466,9 +2128,9 @@ class PublicEstimateDetailView(APIView):
     def get(self, request, public_token):
         estimate = self.get_estimate(public_token)
 
-        if estimate.status == Estimate.Status.DRAFT:
+        if estimate.status != Estimate.Status.SENT:
             raise ValidationError(
-                "This estimate has not been sent to the customer."
+                "This estimate is no longer available for customer review."
             )
 
         return Response(

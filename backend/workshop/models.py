@@ -1273,7 +1273,13 @@ class JobPartItem(models.Model):
         on_delete=models.PROTECT,
         related_name="job_part_items",
     )
-
+    work_item = models.ForeignKey(
+        JobWorkItem,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="part_items",
+    )
     quantity = models.DecimalField(
         max_digits=10,
         decimal_places=2,
@@ -1349,6 +1355,21 @@ class ConsentLog(models.Model):
         DECLINED = "DECLINED", "Declined"
         DEFERRED = "DEFERRED", "Deferred"
 
+    class EventType(models.TextChoices):
+        DECISION = "DECISION", "Consent Decision"
+        RECONSENT_REQUIRED = (
+            "RECONSENT_REQUIRED",
+            "Re-consent Required",
+        )
+        
+
+    class ConsentChannel(models.TextChoices):
+        PHONE = "PHONE", "Phone"
+        WHATSAPP = "WHATSAPP", "WhatsApp"
+        IN_PERSON = "IN_PERSON", "In Person"
+        ONLINE = "ONLINE", "Online"
+        SYSTEM = "SYSTEM", "System"
+
     job_card = models.ForeignKey(
         JobCard,
         on_delete=models.PROTECT,
@@ -1379,6 +1400,34 @@ class ConsentLog(models.Model):
     decision = models.CharField(
         max_length=20,
         choices=ConsentDecision.choices,
+        null=True,
+        blank=True,
+    )
+    event_type = models.CharField(
+        max_length=30,
+        choices=EventType.choices,
+        default=EventType.DECISION,
+    )
+
+    consent_channel = models.CharField(
+        max_length=20,
+        choices=ConsentChannel.choices,
+        null=True,
+        blank=True,
+    )
+
+    consenting_person = models.CharField(
+        max_length=150,
+        blank=True,
+    )
+
+    customer_ip = models.GenericIPAddressField(
+        null=True,
+        blank=True,
+    )
+
+    consent_round = models.PositiveIntegerField(
+        default=1,
     )
 
     quantity = models.DecimalField(
@@ -1418,6 +1467,45 @@ class ConsentLog(models.Model):
     
     def clean(self):
         from django.core.exceptions import ValidationError
+
+        if self.event_type == self.EventType.DECISION:
+            if self.decision not in self.ConsentDecision.values:
+                raise ValidationError({
+                    "decision": (
+                        "A valid consent decision is required "
+                        "for decision events."
+                    )
+                })
+
+        elif self.event_type == self.EventType.RECONSENT_REQUIRED:
+            if self.decision is not None:
+                raise ValidationError({
+                    "decision": (
+                        "Re-consent-required events must not "
+                        "contain a consent decision."
+                    )
+                })
+
+        else:
+            raise ValidationError({
+                "event_type": "Invalid consent event type."
+            })
+
+
+        if self.event_type == self.EventType.DECISION:
+            if not self.consent_channel:
+                raise ValidationError({
+                    "consent_channel": (
+                        "Consent channel is required for decision events."
+                    )
+                })
+
+            if not self.consenting_person.strip():
+                raise ValidationError({
+                    "consenting_person": (
+                        "Consenting person's name is required."
+                    )
+                })
 
         if self.item_type == self.ItemType.WORK:
             if not self.work_item_id or self.part_item_id:
@@ -1467,11 +1555,13 @@ class Estimate(models.Model):
         SENT = "SENT", "Sent"
         APPROVED = "APPROVED", "Approved"
         DECLINED = "DECLINED", "Declined"
+        SUPERSEDED = "SUPERSEDED", "Superseded"
 
     estimate_number = models.CharField(
         max_length=30,
         unique=True,
     )
+    version = models.PositiveIntegerField(default=1)
 
     job_card = models.ForeignKey(
         JobCard,
@@ -1528,6 +1618,12 @@ class Estimate(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["job_card", "version"],
+                name="unique_estimate_version_per_job_card",
+            ),
+        ]
 
 
     
@@ -1555,13 +1651,22 @@ class Estimate(models.Model):
                         )
 
                 allowed_transitions = {
-                    self.Status.DRAFT: [self.Status.SENT],
+                    self.Status.DRAFT: [
+                        self.Status.SENT,
+                        self.Status.SUPERSEDED,
+                    ],
                     self.Status.SENT: [
                         self.Status.APPROVED,
                         self.Status.DECLINED,
+                        self.Status.SUPERSEDED,
                     ],
-                    self.Status.APPROVED: [],
-                    self.Status.DECLINED: [],
+                    self.Status.APPROVED: [
+                        self.Status.SUPERSEDED,
+                    ],
+                    self.Status.DECLINED: [
+                        self.Status.SUPERSEDED,
+                    ],
+                    self.Status.SUPERSEDED: [],
                 }
 
                 if self.status != original.status:

@@ -1064,6 +1064,11 @@ class JobPartItemSerializer(serializers.ModelSerializer):
         source="part.code",
         read_only=True,
     )
+    work_item = serializers.PrimaryKeyRelatedField(
+        queryset=JobWorkItem.objects.all(),
+        required=False,
+        allow_null=True,
+    )
 
     class Meta:
         model = JobPartItem
@@ -1072,6 +1077,7 @@ class JobPartItemSerializer(serializers.ModelSerializer):
             "id",
             "job_card",
             "part",
+            "work_item",
             "part_name",
             "part_code",
             "quantity",
@@ -1100,7 +1106,19 @@ class JobPartItemSerializer(serializers.ModelSerializer):
             )
 
         return value
+    def validate_work_item(self, value):
+        if value is None:
+            return value
 
+        view = self.context.get("view")
+        job_card_id = view.kwargs.get("job_card_id") if view else None
+
+        if value.job_card_id != job_card_id:
+            raise serializers.ValidationError(
+                "Selected work item does not belong to this job card."
+            )
+
+        return value
 class ConsentDecisionSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(
         choices=ConsentLog.ConsentDecision.choices
@@ -1110,6 +1128,19 @@ class ConsentDecisionSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         max_length=1000,
+    )
+
+    consent_channel = serializers.ChoiceField(
+        choices=[
+            ("PHONE", "Phone"),
+            ("WHATSAPP", "WhatsApp"),
+            ("IN_PERSON", "In Person"),
+        ]
+    )
+
+    consenting_person = serializers.CharField(
+        max_length=150,
+        trim_whitespace=True,
     )
 class EstimateComplaintSerializer(serializers.ModelSerializer):
     class Meta:
@@ -1173,6 +1204,7 @@ class EstimateSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "estimate_number",
+            "version",
             "job_card",
             "job_card_number",
             "public_token",

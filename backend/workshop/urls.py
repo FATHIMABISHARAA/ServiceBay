@@ -50,8 +50,10 @@ from .views import (
     JobItemConsentView,
     EstimateGenerateView,
     PublicEstimateDetailView,
-        EstimateSendView,
-        EstimateListView,
+    EstimateSendView,
+    EstimateListView,
+    EstimatePDFView,
+    JobWorkItemDetailView,
 
 
 )
@@ -310,7 +312,11 @@ urlpatterns = [
         JobWorkItemListCreateView.as_view(),
         name="job-work-items",
     ),
-
+    path(
+        "job-cards/<int:job_card_id>/work-items/<int:item_id>/",
+        JobWorkItemDetailView.as_view(),
+        name="job-work-item-detail",
+    ),
     path(
         "job-cards/<int:job_card_id>/part-items/",
         JobPartItemListCreateView.as_view(),
@@ -335,6 +341,12 @@ urlpatterns = [
         "estimates/<int:estimate_id>/send/",
         EstimateSendView.as_view(),
         name="estimate-send",
+    ),
+
+    path(
+        "estimates/<int:estimate_id>/pdf/",
+        EstimatePDFView.as_view(),
+        name="estimate-pdf",
     ),
     path(
         "estimates/",

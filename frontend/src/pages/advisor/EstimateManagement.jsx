@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Copy,
   Check,
+  FileDown,
 } from 'lucide-react'
 import api from '../../api/axios'
 
@@ -17,6 +18,7 @@ export default function EstimateManagement() {
   const [error, setError] = useState('')
   const [sendingId, setSendingId] = useState(null)
   const [copiedId, setCopiedId] = useState(null)
+  const [downloadingId, setDownloadingId] = useState(null)
   const [message, setMessage] = useState('')
 
   async function fetchEstimates() {
@@ -75,6 +77,43 @@ export default function EstimateManagement() {
     }
   }
 
+  async function handleDownloadPDF(estimate) {
+    try {
+      setDownloadingId(estimate.id)
+      setError('')
+      setMessage('')
+
+      const response = await api.get(
+        `/workshop/estimates/${estimate.id}/pdf/`,
+        {
+          responseType: 'blob',
+        }
+      )
+
+      const blob = new Blob([response.data], {
+        type: 'application/pdf',
+      })
+
+      const downloadUrl = window.URL.createObjectURL(blob)
+      const link = document.createElement('a')
+
+      link.href = downloadUrl
+      link.download = `${estimate.estimate_number}-v${estimate.version}.pdf`
+
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+
+      window.URL.revokeObjectURL(downloadUrl)
+
+      setMessage('Estimate PDF downloaded successfully.')
+    } catch {
+      setError('Unable to download estimate PDF.')
+    } finally {
+      setDownloadingId(null)
+    }
+  }
+
   function formatAmount(amount) {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
@@ -99,6 +138,7 @@ export default function EstimateManagement() {
     SENT: 'bg-blue-100 text-blue-700',
     APPROVED: 'bg-green-100 text-green-700',
     DECLINED: 'bg-red-100 text-red-700',
+    SUPERSEDED: 'bg-amber-100 text-amber-700',
   }
 
   const decisionStyles = {
@@ -173,6 +213,7 @@ export default function EstimateManagement() {
                 <thead className="bg-slate-50 text-slate-600">
                   <tr>
                     <th className="px-6 py-4">Estimate Number</th>
+                    <th className="px-6 py-4">Version</th>
                     <th className="px-6 py-4">Job Card</th>
                     <th className="px-6 py-4">Date</th>
                     <th className="px-6 py-4">Total</th>
@@ -189,6 +230,10 @@ export default function EstimateManagement() {
                     <tr key={estimate.id}>
                       <td className="px-6 py-4 font-medium text-slate-900">
                         {estimate.estimate_number}
+                      </td>
+
+                      <td className="px-6 py-4 text-slate-600">
+                        v{estimate.version}
                       </td>
 
                       <td className="px-6 py-4 text-slate-600">
@@ -242,32 +287,51 @@ export default function EstimateManagement() {
                       </td>
 
                       <td className="px-6 py-4">
-                        {estimate.status === 'DRAFT' ? (
+                        <div className="flex flex-col items-start gap-2">
+
                           <button
-                            onClick={() => handleSend(estimate.id)}
-                            disabled={sendingId === estimate.id}
-                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                            onClick={() => handleDownloadPDF(estimate)}
+                            disabled={downloadingId === estimate.id}
+                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-green-600 px-3 py-2 text-xs font-medium text-white hover:bg-green-700 disabled:opacity-50"
                           >
-                            <Send size={14} />
-                            {sendingId === estimate.id
-                              ? 'Sending...'
-                              : 'Send to Customer'}
+                            <FileDown size={14} />
+                            {downloadingId === estimate.id
+                              ? 'Downloading...'
+                              : 'Download PDF'}
                           </button>
-                        ) : (
-                          <button
-                            onClick={() => handleCopyLink(estimate)}
-                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200"
-                          >
-                            {copiedId === estimate.id ? (
-                              <Check size={14} />
-                            ) : (
-                              <Copy size={14} />
-                            )}
-                            {copiedId === estimate.id
-                              ? 'Copied'
-                              : 'Copy Customer Link'}
-                          </button>
-                        )}
+
+                          {estimate.status === 'DRAFT' ? (
+                            <button
+                              onClick={() => handleSend(estimate.id)}
+                              disabled={sendingId === estimate.id}
+                              className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                            >
+                              <Send size={14} />
+                              {sendingId === estimate.id
+                                ? 'Sending...'
+                                : 'Send to Customer'}
+                            </button>
+                          ) : estimate.status === 'SUPERSEDED' ? (
+                            <span className="text-xs text-slate-400">
+                              Previous version
+                            </span>
+                          ) : (
+                            <button
+                              onClick={() => handleCopyLink(estimate)}
+                              className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200"
+                            >
+                              {copiedId === estimate.id ? (
+                                <Check size={14} />
+                              ) : (
+                                <Copy size={14} />
+                              )}
+                              {copiedId === estimate.id
+                                ? 'Copied'
+                                : 'Copy Customer Link'}
+                            </button>
+                          )}
+
+                        </div>
                       </td>
                     </tr>
                   ))}

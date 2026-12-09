@@ -37,6 +37,7 @@ from .models import (
     JobPartItem,
     ConsentLog,
     Estimate,
+    EstimateDecisionLog,
     EstimateComplaint,
 
     EstimateItem,
@@ -2964,6 +2965,205 @@ class WorksheetAPITests(APITestCase):
             status.HTTP_400_BAD_REQUEST,
         )
 
+    def test_changing_approved_work_quantity_requires_reconsent(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        item = self.create_work_item()
+
+        # First approve the work item.
+        consent_response = self.client.post(
+            self.get_consent_url("work", item.id),
+            {
+                "decision": "APPROVED",
+                "notes": "Customer approved.",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            consent_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        item.refresh_from_db()
+        self.assertEqual(item.consent_status, "APPROVED")
+
+        # Change its quantity.
+        update_response = self.client.patch(
+            f"{self.work_url}{item.id}/",
+            {"quantity": "3.00"},
+            format="json",
+        )
+
+        self.assertEqual(
+            update_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        item.refresh_from_db()
+
+        self.assertEqual(item.quantity, Decimal("3.00"))
+        self.assertEqual(item.consent_status, "PENDING")
+
+        reconsent_log = ConsentLog.objects.filter(
+            work_item=item,
+            event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+        ).latest("recorded_at")
+        self.assertIsNone(reconsent_log.decision)
+
+        self.assertEqual(
+            reconsent_log.notes,
+            "Approved work item pricing changed. "
+            "Fresh customer consent is required.",
+        )
+
+
+    def test_changing_approved_work_discount_requires_reconsent(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        item = self.create_work_item()
+
+        consent_response = self.client.post(
+            self.get_consent_url("work", item.id),
+            {
+                "decision": "APPROVED",
+                "notes": "Customer approved.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            consent_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        update_response = self.client.patch(
+            f"{self.work_url}{item.id}/",
+            {"discount_amount": "40.00"},
+            format="json",
+        )
+
+        self.assertEqual(
+            update_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        item.refresh_from_db()
+
+        self.assertEqual(item.discount_amount, Decimal("40.00"))
+        self.assertEqual(item.consent_status, "PENDING")
+
+        self.assertTrue(
+            ConsentLog.objects.filter(
+                work_item=item,
+                event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+            ).exists()
+        )
+
+
+    def test_changing_approved_work_resets_linked_part_consent(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        work_item = self.create_work_item()
+
+        part_response = self.client.post(
+            self.part_url,
+            {
+                "part": self.part.id,
+                "work_item": work_item.id,
+                "quantity": "1.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            part_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        part_item = JobPartItem.objects.get(
+            job_card=self.job_card,
+            work_item=work_item,
+        )
+
+        # Approve the parent work item.
+        consent_response = self.client.post(
+            self.get_consent_url("work", work_item.id),
+            {
+                "decision": "APPROVED",
+                "notes": "Customer approved work and linked part.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            consent_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        work_item.refresh_from_db()
+        part_item.refresh_from_db()
+
+        self.assertEqual(work_item.consent_status, "APPROVED")
+        self.assertEqual(part_item.consent_status, "APPROVED")
+
+        # Change parent work quantity.
+        update_response = self.client.patch(
+            f"{self.work_url}{work_item.id}/",
+            {"quantity": "3.00"},
+            format="json",
+        )
+
+        self.assertEqual(
+            update_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        work_item.refresh_from_db()
+        part_item.refresh_from_db()
+
+        self.assertEqual(work_item.consent_status, "PENDING")
+        self.assertEqual(part_item.consent_status, "PENDING")
+
+        part_reconsent_log = ConsentLog.objects.get(
+            part_item=part_item,
+            event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+        )
+
+        self.assertIsNone(part_reconsent_log.decision)
+
+
+    def test_updating_pending_work_does_not_create_reconsent_log(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        item = self.create_work_item()
+
+        initial_log_count = ConsentLog.objects.filter(
+            work_item=item,
+            event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+        ).count()
+
+        response = self.client.patch(
+            f"{self.work_url}{item.id}/",
+            {"quantity": "3.00"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        item.refresh_from_db()
+
+        self.assertEqual(item.consent_status, "PENDING")
+
+        final_log_count = ConsentLog.objects.filter(
+            work_item=item,
+            event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+        ).count()
+
+        self.assertEqual(final_log_count, initial_log_count)
+
     def create_work_item(self):
         response = self.client.post(
             self.work_url,
@@ -3067,6 +3267,8 @@ class WorksheetAPITests(APITestCase):
             {
                 "decision": "DEFERRED",
                 "notes": "Customer will decide later.",
+                 "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
             },
             format="json",
         )
@@ -3430,6 +3632,57 @@ class WorksheetAPITests(APITestCase):
         )
 
         self.assertEqual(len(response.data["complaints"]), 2)
+
+
+    def test_estimate_complaint_snapshot_is_independent(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        complaint = JobComplaint.objects.create(
+            job_card=self.job_card,
+            complaint_name="Abnormal Engine Noise",
+            malayalam_name="എഞ്ചിൻ ശബ്ദം",
+            is_custom=True,
+            created_by=self.advisor,
+        )
+
+        JobWorkItem.objects.create(
+            job_card=self.job_card,
+            service_item=self.service_item,
+            quantity="1.00",
+            labour_rate="500.00",
+            discount_amount="0.00",
+            tax_percentage="18.00",
+            consent_status=JobWorkItem.ConsentStatus.APPROVED,
+        )
+
+        response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/generate-estimate/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        estimate = Estimate.objects.get(job_card=self.job_card)
+
+        snapshot = EstimateComplaint.objects.get(
+            estimate=estimate
+        )
+
+        # Change the original job-card complaint.
+        complaint.complaint_name = "Updated Engine Noise"
+        complaint.malayalam_name = "പുതുക്കിയ എഞ്ചിൻ ശബ്ദം"
+        complaint.save()
+
+        # The estimate snapshot must remain unchanged.
+        snapshot.refresh_from_db()
+
+        self.assertEqual(
+            snapshot.complaint_name,
+            "Abnormal Engine Noise",
+        )
+        self.assertEqual(
+            snapshot.malayalam_name,
+            "എഞ്ചിൻ ശബ്ദം",
+        )
     def test_generate_estimate_fails_without_approved_items(self):
         self.client.force_authenticate(user=self.advisor)
 
@@ -3455,7 +3708,8 @@ class WorksheetAPITests(APITestCase):
         )
 
     
-    def test_generate_estimate_rejects_existing_estimate_in_any_status(self):
+    
+    def test_generate_estimate_creates_next_version_and_supersedes_previous(self):
         self.client.force_authenticate(user=self.advisor)
 
         estimate_statuses = [
@@ -3475,11 +3729,22 @@ class WorksheetAPITests(APITestCase):
                     created_by=self.admin,
                 )
 
-                Estimate.objects.create(
+                previous_estimate = Estimate.objects.create(
                     estimate_number=f"EST-DUP-{index:03d}",
+                    version=1,
                     job_card=job_card,
                     created_by=self.advisor,
                     status=estimate_status,
+                )
+
+                JobWorkItem.objects.create(
+                    job_card=job_card,
+                    service_item=self.service_item,
+                    quantity="1.00",
+                    labour_rate="500.00",
+                    discount_amount="0.00",
+                    tax_percentage="18.00",
+                    consent_status=JobWorkItem.ConsentStatus.APPROVED,
                 )
 
                 response = self.client.post(
@@ -3491,19 +3756,43 @@ class WorksheetAPITests(APITestCase):
 
                 self.assertEqual(
                     response.status_code,
-                    status.HTTP_400_BAD_REQUEST,
+                    status.HTTP_201_CREATED,
+                    response.data,
                 )
 
-                self.assertIn(
-                    "An estimate already exists",
-                    str(response.data),
+                previous_estimate.refresh_from_db()
+
+                self.assertEqual(
+                    previous_estimate.status,
+                    Estimate.Status.SUPERSEDED,
+                )
+
+                self.assertEqual(response.data["version"], 2)
+
+                self.assertEqual(
+                    response.data["status"],
+                    Estimate.Status.DRAFT,
                 )
 
                 self.assertEqual(
                     Estimate.objects.filter(job_card=job_card).count(),
-                    1,
+                    2,
                 )
-            
+
+                self.assertTrue(
+                    Estimate.objects.filter(
+                        job_card=job_card,
+                        version=1,
+                    ).exists()
+                )
+
+                self.assertTrue(
+                    Estimate.objects.filter(
+                        job_card=job_card,
+                        version=2,
+                    ).exists()
+                )
+
     def test_estimate_item_cannot_be_modified(self):
         estimate = Estimate.objects.create(
             estimate_number="EST-IMM-001",
@@ -3789,6 +4078,63 @@ class WorksheetAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
 
+    def test_customer_cannot_view_superseded_estimate(self):
+        estimate = Estimate.objects.create(
+            estimate_number="EST-PUBLIC-SUPERSEDED",
+            version=1,
+            job_card=self.job_card,
+            created_by=self.advisor,
+            status=Estimate.Status.SUPERSEDED,
+        )
+
+        response = self.client.get(
+            reverse(
+                "public-estimate-detail",
+                kwargs={"public_token": estimate.public_token},
+            )
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+
+
+    def test_customer_cannot_approve_superseded_estimate(self):
+        estimate = Estimate.objects.create(
+            estimate_number="EST-PUBLIC-SUPERSEDED-APPROVE",
+            version=1,
+            job_card=self.job_card,
+            created_by=self.advisor,
+            status=Estimate.Status.SUPERSEDED,
+        )
+
+        response = self.client.post(
+            reverse(
+                "public-estimate-detail",
+                kwargs={"public_token": estimate.public_token},
+            ),
+            {"decision": "APPROVED"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        estimate.refresh_from_db()
+
+        self.assertEqual(
+            estimate.status,
+            Estimate.Status.SUPERSEDED,
+        )
+
+        self.assertFalse(
+            EstimateDecisionLog.objects.filter(estimate=estimate).exists()
+        )
+
     def test_public_estimate_rejects_invalid_token(self):
         import uuid
 
@@ -4031,6 +4377,150 @@ class WorksheetAPITests(APITestCase):
             response.data[0]["estimate_number"],
             "EST-LIST-001",
         )
+
+    def test_staff_can_list_all_estimate_versions_including_superseded(self):
+        first_estimate = Estimate.objects.create(
+            estimate_number="EST-HISTORY-001",
+            version=1,
+            job_card=self.job_card,
+            created_by=self.advisor,
+            status=Estimate.Status.SUPERSEDED,
+        )
+
+        second_estimate = Estimate.objects.create(
+            estimate_number="EST-HISTORY-002",
+            version=2,
+            job_card=self.job_card,
+            created_by=self.advisor,
+            status=Estimate.Status.DRAFT,
+        )
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(reverse("estimate-list"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 2)
+
+        estimates_by_version = {
+            item["version"]: item for item in response.data
+        }
+
+        self.assertIn(1, estimates_by_version)
+        self.assertIn(2, estimates_by_version)
+
+        self.assertEqual(
+            estimates_by_version[1]["status"],
+            Estimate.Status.SUPERSEDED,
+        )
+
+        self.assertEqual(
+            estimates_by_version[2]["status"],
+            Estimate.Status.DRAFT,
+        )
+
+
+    def test_advisor_can_download_estimate_pdf(self):
+        estimate = Estimate.objects.create(
+            estimate_number="EST-PDF-001",
+            version=1,
+            job_card=self.job_card,
+            subtotal="500.00",
+            discount_total="0.00",
+            tax_total="90.00",
+            grand_total="590.00",
+            created_by=self.advisor,
+        )
+
+        EstimateItem.objects.create(
+            estimate=estimate,
+            item_type=EstimateItem.ItemType.WORK,
+            description="Engine Oil Change",
+            quantity="1.00",
+            unit_price="500.00",
+            discount_amount="0.00",
+            tax_percentage="18.00",
+            tax_amount="90.00",
+            line_total="590.00",
+        )
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(
+            reverse("estimate-pdf", kwargs={"estimate_id": estimate.id})
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+
+        pdf_content = b"".join(response.streaming_content)
+
+        self.assertTrue(pdf_content.startswith(b"%PDF"))
+        self.assertIn(b"EST-PDF-001", pdf_content)
+
+    def test_admin_can_download_estimate_pdf(self):
+        estimate = Estimate.objects.create(
+            estimate_number="EST-PDF-ADMIN-001",
+            job_card=self.job_card,
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(
+            reverse("estimate-pdf", kwargs={"estimate_id": estimate.id})
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+
+    def test_technician_cannot_download_estimate_pdf(self):
+        technician = User.objects.create_user(
+            username="pdftechnician",
+            password="TechnicianPassword123!",
+            role="TECHNICIAN",
+        )
+
+        estimate = Estimate.objects.create(
+            estimate_number="EST-PDF-TECH-001",
+            job_card=self.job_card,
+        )
+
+        self.client.force_authenticate(user=technician)
+
+        response = self.client.get(
+            reverse("estimate-pdf", kwargs={"estimate_id": estimate.id})
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_superseded_estimate_pdf_remains_downloadable(self):
+        estimate = Estimate.objects.create(
+            estimate_number="EST-PDF-OLD-001",
+            version=1,
+            job_card=self.job_card,
+            status=Estimate.Status.SUPERSEDED,
+        )
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(
+            reverse("estimate-pdf", kwargs={"estimate_id": estimate.id})
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+
+        pdf_content = b"".join(response.streaming_content)
+        self.assertTrue(pdf_content.startswith(b"%PDF"))
+
+    def test_estimate_pdf_returns_404_for_missing_estimate(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(
+            reverse("estimate-pdf", kwargs={"estimate_id": 999999})
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_unauthenticated_user_cannot_list_estimates(self):
         response = self.client.get(
