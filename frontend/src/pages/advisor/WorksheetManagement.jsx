@@ -22,7 +22,7 @@ const WorksheetManagement = () => {
   const [partItems, setPartItems] = useState([])
   const [serviceItems, setServiceItems] = useState([])
   const [parts, setParts] = useState([])
-
+  const [jobCard, setJobCard] = useState(null)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -56,15 +56,18 @@ const WorksheetManagement = () => {
         partResponse,
         serviceResponse,
         catalogPartResponse,
+        jobCardResponse,
       ] = await Promise.all([
         api.get(`/workshop/job-cards/${jobCardId}/work-items/`),
         api.get(`/workshop/job-cards/${jobCardId}/part-items/`),
         api.get('/workshop/service-items/'),
         api.get('/workshop/parts/'),
+        api.get(`/workshop/job-cards/${jobCardId}/`),
       ])
 
       setWorkItems(workResponse.data.results || workResponse.data)
       setPartItems(partResponse.data.results || partResponse.data)
+      setJobCard(jobCardResponse.data)
       setServiceItems(
         (serviceResponse.data.results || serviceResponse.data)
           .filter((item) => item.is_active)
@@ -240,6 +243,38 @@ const WorksheetManagement = () => {
     }
   }
 
+  const shareConsentOnWhatsApp = () => {
+    let phone = (jobCard?.customer_phone || '').replace(/\D/g, '')
+
+    if (phone.length === 10) {
+      phone = `91${phone}`
+    }
+
+    if (!consentLink) {
+      setError('Please generate the customer consent link first.')
+      return
+    }
+
+    if (!phone) {
+      setError('Customer phone number is not available.')
+      return
+    }
+
+    const message = [
+      `Hello ${jobCard?.customer_name || 'Customer'},`,
+      '',
+      'Please review the pending work and parts for your vehicle and provide your approval using this secure link:',
+      consentLink,
+      '',
+      'Thank you.',
+    ].join('\n')
+
+    const whatsappUrl =
+      `https://wa.me/${phone}?text=${encodeURIComponent(message)}`
+
+    window.open(whatsappUrl, '_blank', 'noopener,noreferrer')
+  }
+    
   const generateEstimate = async () => {
     const confirmed = window.confirm(
       'Generate an estimate using all approved worksheet items?'
@@ -538,6 +573,15 @@ const WorksheetManagement = () => {
                 className="rounded-lg bg-gray-800 px-4 py-2 text-sm font-medium text-white hover:bg-gray-900"
               >
                 Copy Link
+              </button>
+
+              <button
+                type="button"
+                onClick={shareConsentOnWhatsApp}
+                disabled={!jobCard?.customer_phone}
+                className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Share via WhatsApp
               </button>
             </div>
           </div>

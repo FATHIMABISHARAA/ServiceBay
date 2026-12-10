@@ -765,6 +765,11 @@ class JobCardSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    customer_phone = serializers.CharField(
+        source="customer.phone",
+        read_only=True,
+    )
+
     vehicle_registration = serializers.CharField(
         source="vehicle.registration_number",
         read_only=True,
@@ -872,6 +877,8 @@ class JobCardSerializer(serializers.ModelSerializer):
             "job_card_number",
             "customer",
             "customer_name",
+            "customer_phone",
+
             "vehicle",
             "vehicle_registration",
             "vehicle_model_name",
@@ -896,6 +903,8 @@ class JobCardSerializer(serializers.ModelSerializer):
             "id",
             "job_card_number",
             "customer_name",
+            "customer_phone",
+
             "vehicle_registration",
             "vehicle_model_name",
             "make_name",
