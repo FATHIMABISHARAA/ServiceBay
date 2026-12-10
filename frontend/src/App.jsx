@@ -33,6 +33,7 @@ import WorksheetManagement from './pages/advisor/WorksheetManagement'
 import JobCardManagement from './pages/advisor/JobCardManagement'
 import EstimateManagement from './pages/advisor/EstimateManagement'
 import PublicEstimate from './pages/public/PublicEstimate'
+import PublicConsent from './pages/public/PublicConsent'
 
 function RoleDashboardRedirect() {
   const { user, loading } = useAuth()
@@ -206,6 +207,10 @@ function App() {
           <Route
             path="/public/estimates/:publicToken"
             element={<PublicEstimate />}
+          />
+          <Route
+            path="/public/consent/:token"
+            element={<PublicConsent />}
           />
 
         </Routes>

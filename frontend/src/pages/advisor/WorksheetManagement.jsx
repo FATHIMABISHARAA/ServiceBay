@@ -41,6 +41,10 @@ const WorksheetManagement = () => {
   })
 
   const [consentNotes, setConsentNotes] = useState({})
+  const [consentChannels, setConsentChannels] = useState({})
+  const [consentingPeople, setConsentingPeople] = useState({})
+  const [consentLink, setConsentLink] = useState('')
+  const [generatingConsentLink, setGeneratingConsentLink] = useState(false)
 
   const loadData = async () => {
     try {
@@ -152,6 +156,15 @@ const WorksheetManagement = () => {
   }
 
   const recordConsent = async (itemType, itemId, decision) => {
+    const key = `${itemType}-${itemId}`
+    const consentChannel = consentChannels[key] || 'PHONE'
+    const consentingPerson = (consentingPeople[key] || '').trim()
+
+    if (!consentingPerson) {
+      setError('Please enter the name of the person giving consent.')
+      return
+    }
+
     try {
       setSubmitting(true)
       setError('')
@@ -161,7 +174,9 @@ const WorksheetManagement = () => {
         `/workshop/job-cards/${jobCardId}/${itemType}/${itemId}/consent/`,
         {
           decision,
-          notes: consentNotes[`${itemType}-${itemId}`] || '',
+          notes: consentNotes[key] || '',
+          consent_channel: consentChannel,
+          consenting_person: consentingPerson,
         }
       )
 
@@ -173,6 +188,55 @@ const WorksheetManagement = () => {
       )
     } finally {
       setSubmitting(false)
+    }
+  }
+  const generateConsentLink = async () => {
+  const confirmed = window.confirm(
+    'Generate a new customer consent link? Any previous active consent link for this job card will be cancelled.'
+  )
+
+  if (!confirmed) return
+
+  try {
+    setGeneratingConsentLink(true)
+    setError('')
+    setSuccess('')
+    setConsentLink('')
+
+    const response = await api.post(
+      `/workshop/job-cards/${jobCardId}/consent-requests/`
+    )
+
+    const backendUrl = response.data.public_url
+    const token = new URL(backendUrl).pathname.split('/').filter(Boolean).pop()
+
+    if (!token) {
+      throw new Error('Unable to retrieve the customer consent token.')
+    }
+
+    const frontendUrl =
+      `${window.location.origin}/public/consent/${token}`
+
+    setConsentLink(frontendUrl)
+    setSuccess(
+      `Customer consent link generated successfully. ${response.data.pending_items_count} pending item(s) included.`
+    )
+  } catch (err) {
+    setError(
+      err.response?.data?.detail ||
+      JSON.stringify(err.response?.data || err.message || 'Unable to generate consent link.')
+    )
+  } finally {
+    setGeneratingConsentLink(false)
+  }
+}
+
+  const copyConsentLink = async () => {
+    try {
+      await navigator.clipboard.writeText(consentLink)
+      setSuccess('Customer consent link copied successfully.')
+    } catch {
+      setError('Unable to copy the link. Please copy it manually.')
     }
   }
 
@@ -223,6 +287,37 @@ const WorksheetManagement = () => {
     <div className="mt-3 space-y-2">
       {item.consent_status === 'PENDING' && (
         <>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <select
+            value={consentChannels[`${itemType}-${item.id}`] || 'PHONE'}
+            onChange={(e) =>
+              setConsentChannels((previous) => ({
+                ...previous,
+                [`${itemType}-${item.id}`]: e.target.value,
+              }))
+            }
+            className="rounded-lg border border-gray-300 p-2 text-sm"
+          >
+            <option value="PHONE">Phone</option>
+            <option value="WHATSAPP">WhatsApp</option>
+            <option value="IN_PERSON">In Person</option>
+          </select>
+
+  <input
+    type="text"
+    required
+    maxLength={150}
+    value={consentingPeople[`${itemType}-${item.id}`] || ''}
+    onChange={(e) =>
+      setConsentingPeople((previous) => ({
+        ...previous,
+        [`${itemType}-${item.id}`]: e.target.value,
+      }))
+    }
+    placeholder="Name of consenting person"
+    className="rounded-lg border border-gray-300 p-2 text-sm"
+  />
+</div>
           <textarea
             value={consentNotes[`${itemType}-${item.id}`] || ''}
             onChange={(e) =>
@@ -391,6 +486,64 @@ const WorksheetManagement = () => {
           <p className="text-2xl font-bold">{approvedCount}</p>
         </div>
       </div>
+
+
+      <section className="rounded-xl border border-blue-200 bg-blue-50 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900">
+              Customer Consent Link
+            </h2>
+            <p className="mt-1 text-sm text-gray-600">
+              Generate a secure link so the customer can review and approve
+              pending work and parts without logging in.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={generateConsentLink}
+            disabled={generatingConsentLink || submitting || pendingCount === 0}
+            className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {generatingConsentLink
+              ? 'Generating...'
+              : 'Generate Consent Link'}
+          </button>
+        </div>
+
+        {pendingCount === 0 && (
+          <p className="mt-3 text-sm text-gray-500">
+            No pending items available for customer consent.
+          </p>
+        )}
+
+        {consentLink && (
+          <div className="mt-4 rounded-lg border bg-white p-3">
+            <p className="mb-2 text-sm font-medium text-gray-700">
+              Customer-facing link
+            </p>
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                readOnly
+                value={consentLink}
+                className="min-w-0 flex-1 rounded-lg border bg-gray-50 p-2 text-sm"
+              />
+
+              <button
+                type="button"
+                onClick={copyConsentLink}
+                className="rounded-lg bg-gray-800 px-4 py-2 text-sm font-medium text-white hover:bg-gray-900"
+              >
+                Copy Link
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
 
       <section className="rounded-xl border bg-white p-5">
         <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold">
