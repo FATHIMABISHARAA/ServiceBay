@@ -9,9 +9,28 @@ from django.db import transaction
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError, PermissionDenied
+from rest_framework.permissions import AllowAny
 from django.shortcuts import get_object_or_404
 from rest_framework import status
-
+from io import BytesIO
+from xml.sax.saxutils import escape
+from django.http import FileResponse
+from datetime import timedelta
+from django.db.models import Max
+from django.urls import reverse
+from django.utils import timezone
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle,
+)
 from .models import (
     WorkshopSettings,
     AuditLog,
@@ -41,6 +60,8 @@ from .models import (
 
     EstimateItem,
     EstimateDecisionLog,
+    ConsentRequest,
+    ConsentRequestItem,
 
 )
 from .serializers import (
@@ -68,22 +89,7 @@ from .serializers import (
     PublicEstimateSerializer,
 )
 
-from io import BytesIO
-from xml.sax.saxutils import escape
-from django.http import FileResponse
 
-from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_RIGHT
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.units import mm
-from reportlab.platypus import (
-    SimpleDocTemplate,
-    Paragraph,
-    Spacer,
-    Table,
-    TableStyle,
-)
 
 class WorkshopSettingsView(generics.RetrieveUpdateAPIView):
     serializer_class = WorkshopSettingsSerializer
@@ -1170,6 +1176,16 @@ class JobWorkItemDetailView(generics.RetrieveUpdateAPIView):
             )
 
             if price_changed and old_status == "APPROVED":
+                latest_item_round = (
+                    ConsentLog.objects.filter(
+                        job_card=job_card,
+                        work_item=item,
+                    ).aggregate(
+                        max_round=Max("consent_round")
+                    )["max_round"] or 0
+                )
+
+                next_consent_round = latest_item_round + 1
                 serializer.save(
                     consent_status=JobWorkItem.ConsentStatus.PENDING
                 )
@@ -1188,6 +1204,7 @@ class JobWorkItemDetailView(generics.RetrieveUpdateAPIView):
                         "Approved work item pricing changed. "
                         "Fresh customer consent is required."
                     ),
+                    consent_round=next_consent_round,
                     recorded_by=self.request.user,
                 )
 
@@ -1215,6 +1232,7 @@ class JobWorkItemDetailView(generics.RetrieveUpdateAPIView):
                             "Parent work item pricing changed. "
                             "Fresh customer consent is required."
                         ),
+                        consent_round=next_consent_round,
                         recorded_by=self.request.user,
                     )
 
@@ -1356,6 +1374,25 @@ class JobItemConsentView(APIView):
                         "Only pending items can receive a consent decision."
                     )
                 })
+            # Use the latest consent round recorded for this item.
+            if item_type == "work":
+                item_consent_round = (
+                    ConsentLog.objects.filter(
+                        job_card=job_card,
+                        work_item=item,
+                    ).aggregate(
+                        max_round=Max("consent_round")
+                    )["max_round"] or 1
+                )
+            else:
+                item_consent_round = (
+                    ConsentLog.objects.filter(
+                        job_card=job_card,
+                        part_item=item,
+                    ).aggregate(
+                        max_round=Max("consent_round")
+                    )["max_round"] or 1
+                )
 
             # Record the decision for the selected item.
             ConsentLog.objects.create(
@@ -1370,7 +1407,7 @@ class JobItemConsentView(APIView):
                 notes=notes,
                 consent_channel=consent_channel,
                 consenting_person=consenting_person,
-                consent_round=1,
+                consent_round=item_consent_round,
                 recorded_by=request.user,
             )
 
@@ -1404,7 +1441,7 @@ class JobItemConsentView(APIView):
                         ).strip(),
                         consent_channel=consent_channel,
                         consenting_person=consenting_person,
-                        consent_round=1,
+                        consent_round=item_consent_round,
                         recorded_by=request.user,
                         )
                         
@@ -1423,6 +1460,620 @@ class JobItemConsentView(APIView):
             "consent_status": item.consent_status,
             "linked_parts_updated": linked_parts_updated,
         })
+
+
+class ConsentRequestCreateView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def post(self, request, job_card_id):
+        with transaction.atomic():
+
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            validate_worksheet_job_card(job_card)
+
+            # Collect pending work items.
+            pending_work_items = list(
+                JobWorkItem.objects.select_for_update()
+                .filter(
+                    job_card=job_card,
+                    consent_status=JobWorkItem.ConsentStatus.PENDING,
+                )
+                .select_related("service_item")
+                .order_by("created_at", "id")
+            )
+
+            # Collect pending parts, including linked parts.
+            # Linked parts will inherit their parent's decision
+            # in the public customer decision endpoint.
+            pending_part_items = list(
+                JobPartItem.objects.select_for_update()
+                .filter(
+                    job_card=job_card,
+                    work_item__isnull=True,
+                    consent_status=JobPartItem.ConsentStatus.PENDING,
+                )
+                .select_related("part")
+                .order_by("created_at", "id")
+            )
+
+            if not pending_work_items and not pending_part_items:
+                raise ValidationError(
+                    "There are no pending items requiring customer consent."
+                )
+
+            # Cancel previous unfinished requests.
+            ConsentRequest.objects.select_for_update().filter(
+                job_card=job_card,
+                status=ConsentRequest.Status.PENDING,
+            ).update(
+                status=ConsentRequest.Status.CANCELLED
+            )
+
+            # Reuse the round created by a re-consent event,
+            # otherwise start the next job-card consent round.
+            pending_work_ids = [item.id for item in pending_work_items]
+            pending_part_ids = [item.id for item in pending_part_items]
+
+            work_reconsent_round = (
+                ConsentLog.objects.filter(
+                    job_card=job_card,
+                    work_item_id__in=pending_work_ids,
+                    event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+                ).aggregate(
+                    max_round=Max("consent_round")
+                )["max_round"] or 0
+            )
+
+            part_reconsent_round = (
+                ConsentLog.objects.filter(
+                    job_card=job_card,
+                    part_item_id__in=pending_part_ids,
+                    event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+                ).aggregate(
+                    max_round=Max("consent_round")
+                )["max_round"] or 0
+            )
+
+            reconsent_round = max(
+                work_reconsent_round,
+                part_reconsent_round,
+            )
+
+            if reconsent_round:
+                next_round = reconsent_round
+            else:
+                latest_request_round = (
+                    ConsentRequest.objects.filter(
+                        job_card=job_card
+                    ).aggregate(
+                        max_round=Max("consent_round")
+                    )["max_round"] or 0
+                )
+
+                latest_log_round = (
+                    ConsentLog.objects.filter(
+                        job_card=job_card
+                    ).aggregate(
+                        max_round=Max("consent_round")
+                    )["max_round"] or 0
+                )
+
+                next_round = max(
+                    latest_request_round,
+                    latest_log_round,
+                ) + 1
+            # Create the public request.
+            consent_request = ConsentRequest.objects.create(
+                job_card=job_card,
+                consent_round=next_round,
+                created_by=request.user,
+                expires_at=timezone.now() + timedelta(days=7),
+            )
+
+            # Save work-item snapshots.
+            for item in pending_work_items:
+                ConsentRequestItem.objects.create(
+                    consent_request=consent_request,
+                    item_type=ConsentRequestItem.ItemType.WORK,
+                    work_item=item,
+                    description=item.service_item.name,
+                    quantity=item.quantity,
+                    unit_price=item.labour_rate,
+                    discount_amount=item.discount_amount,
+                    tax_percentage=item.tax_percentage,
+                )
+
+            # Save part-item snapshots.
+            for item in pending_part_items:
+                ConsentRequestItem.objects.create(
+                    consent_request=consent_request,
+                    item_type=ConsentRequestItem.ItemType.PART,
+                    part_item=item,
+                    description=item.part.name,
+                    quantity=item.quantity,
+                    unit_price=item.unit_price,
+                    discount_amount=item.discount_amount,
+                    tax_percentage=item.tax_percentage,
+                )
+
+            public_path = reverse(
+                "public-consent-detail",
+                kwargs={"token": consent_request.token},
+            )
+
+            public_url = request.build_absolute_uri(public_path)
+
+            return Response(
+                {
+                    "message": "Customer consent request created successfully.",
+                    "consent_request_id": consent_request.id,
+                    "consent_round": consent_request.consent_round,
+                    "status": consent_request.status,
+                    "expires_at": consent_request.expires_at,
+                    "public_url": public_url,
+                    "pending_items_count": (
+                        len(pending_work_items)
+                        + len(pending_part_items)
+                    ),
+                },
+                status=status.HTTP_201_CREATED,
+            )
+
+
+class PublicConsentRequestDetailView(APIView):
+    permission_classes = [AllowAny]
+
+    @staticmethod
+    def calculate_line_total(quantity, unit_price, discount, tax_percentage):
+        line_subtotal = (
+            quantity * unit_price
+        ).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+
+        discount = Decimal(str(discount))
+        taxable_amount = line_subtotal - discount
+
+        tax_amount = (
+            taxable_amount * Decimal(str(tax_percentage))
+            / Decimal("100")
+        ).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+
+        return taxable_amount + tax_amount
+
+    def get(self, request, token):
+        consent_request = get_object_or_404(
+            ConsentRequest.objects.select_related(
+                "job_card__customer",
+                "job_card__vehicle__vehicle_model__make",
+            ).prefetch_related(
+                "items",
+                "job_card__photos",
+            ),
+            token=token,
+        )
+
+        if consent_request.status == ConsentRequest.Status.PENDING:
+            if (
+                consent_request.expires_at
+                and timezone.now() >= consent_request.expires_at
+            ):
+                consent_request.status = ConsentRequest.Status.EXPIRED
+                consent_request.save(update_fields=["status"])
+
+                return Response(
+                    {"detail": "This consent link has expired."},
+                    status=status.HTTP_410_GONE,
+                )
+
+        if consent_request.status != ConsentRequest.Status.PENDING:
+            return Response(
+                {"detail": "This consent request is no longer active."},
+                status=status.HTTP_410_GONE,
+            )
+
+        job_card = consent_request.job_card
+        customer = job_card.customer
+        vehicle = job_card.vehicle
+        vehicle_model = vehicle.vehicle_model
+
+        # Calculate the current approved total using the
+        # same calculation as EstimateGenerateView.
+        approved_total = Decimal("0.00")
+
+        approved_work_items = (
+            JobWorkItem.objects.filter(
+                job_card=job_card,
+                consent_status=JobWorkItem.ConsentStatus.APPROVED,
+            ).select_related("service_item")
+        )
+
+        for item in approved_work_items:
+            approved_total += self.calculate_line_total(
+                item.quantity,
+                item.labour_rate,
+                item.discount_amount,
+                item.tax_percentage,
+            )
+
+        approved_part_items = (
+            JobPartItem.objects.filter(
+                job_card=job_card,
+                consent_status=JobPartItem.ConsentStatus.APPROVED,
+            ).select_related("part")
+        )
+
+        for item in approved_part_items:
+            approved_total += self.calculate_line_total(
+                item.quantity,
+                item.unit_price,
+                item.discount_amount,
+                item.tax_percentage,
+            )
+
+        # Return only pending items saved in this request.
+        pending_items = []
+        pending_total = Decimal("0.00")
+
+        for snapshot in consent_request.items.all():
+            line_total = self.calculate_line_total(
+                snapshot.quantity,
+                snapshot.unit_price,
+                snapshot.discount_amount,
+                snapshot.tax_percentage,
+            )
+
+            pending_total += line_total
+
+            pending_items.append({
+                "id": snapshot.id,
+                "item_type": snapshot.item_type,
+                "description": snapshot.description,
+                "quantity": str(snapshot.quantity),
+                "unit_price": str(snapshot.unit_price),
+                "discount_amount": str(snapshot.discount_amount),
+                "tax_percentage": str(snapshot.tax_percentage),
+                "line_total": str(line_total),
+            })
+
+        revised_total = approved_total + pending_total
+
+        # Include job photos when available.
+        photos = []
+
+        for photo in job_card.photos.all():
+            if photo.photo:
+                try:
+                    photo_url = request.build_absolute_uri(
+                        photo.photo.url
+                    )
+                except ValueError:
+                    continue
+
+                photos.append({
+                    "photo_type": photo.photo_type,
+                    "caption": photo.caption,
+                    "url": photo_url,
+                })
+
+        return Response({
+            "consent_request": {
+                "round": consent_request.consent_round,
+                "status": consent_request.status,
+                "expires_at": consent_request.expires_at,
+            },
+            "job_card": {
+                "job_card_number": job_card.job_card_number,
+            },
+            "customer": {
+                "name": customer.name,
+            },
+            "vehicle": {
+                "registration_number": vehicle.registration_number,
+                "make": vehicle_model.make.name,
+                "model": vehicle_model.name,
+                "segment": vehicle_model.vehicle_segment,
+            },
+            "photos": photos,
+            "pending_items": pending_items,
+            "totals": {
+                "current_approved_total": str(approved_total),
+                "pending_total": str(pending_total),
+                "revised_total_if_all_approved": str(revised_total),
+            },
+        })
+
+    def post(self, request, token):
+        customer_name = str(
+            request.data.get("customer_name", "")
+        ).strip()
+
+        approved_item_ids = request.data.get("approved_item_ids")
+
+        if not customer_name or len(customer_name) > 150:
+            raise ValidationError({
+                "customer_name": "Enter a valid customer name."
+            })
+
+        if not isinstance(approved_item_ids, list):
+            raise ValidationError({
+                "approved_item_ids": "Provide a list of selected item IDs."
+            })
+
+        if any(
+            isinstance(item_id, bool) or not isinstance(item_id, int)
+            for item_id in approved_item_ids
+        ):
+            raise ValidationError({
+                "approved_item_ids": "All item IDs must be integers."
+            })
+
+        if len(approved_item_ids) != len(set(approved_item_ids)):
+            raise ValidationError({
+                "approved_item_ids": "Duplicate item IDs are not allowed."
+            })
+
+        approved_ids = set(approved_item_ids)
+
+        with transaction.atomic():
+            consent_request = get_object_or_404(
+                ConsentRequest.objects.select_for_update(),
+                token=token,
+            )
+
+            if consent_request.status != ConsentRequest.Status.PENDING:
+                raise ValidationError({
+                    "consent": "This consent request is no longer active."
+                })
+
+            now = timezone.now()
+
+            if (
+                consent_request.expires_at
+                and now >= consent_request.expires_at
+            ):
+                consent_request.status = ConsentRequest.Status.EXPIRED
+                consent_request.save(update_fields=["status"])
+
+                return Response(
+                    {"detail": "This consent link has expired."},
+                    status=status.HTTP_410_GONE,
+                )
+
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=consent_request.job_card_id,
+            )
+
+            snapshots = list(
+                ConsentRequestItem.objects.select_for_update()
+                .filter(consent_request=consent_request)
+                .order_by("id")
+            )
+
+            snapshot_ids = {item.id for item in snapshots}
+
+            if not snapshots:
+                raise ValidationError({
+                    "consent": "This request contains no items."
+                })
+
+            if not approved_ids.issubset(snapshot_ids):
+                raise ValidationError({
+                    "approved_item_ids": (
+                        "One or more selected items do not belong "
+                        "to this consent request."
+                    )
+                })
+
+            customer_ip = request.META.get("REMOTE_ADDR")
+
+            approved_count = 0
+            declined_count = 0
+            linked_parts_count = 0
+
+            for snapshot in snapshots:
+                decision = (
+                    ConsentLog.ConsentDecision.APPROVED
+                    if snapshot.id in approved_ids
+                    else ConsentLog.ConsentDecision.DECLINED
+                )
+
+                if snapshot.item_type == ConsentRequestItem.ItemType.WORK:
+                    item = get_object_or_404(
+                        JobWorkItem.objects.select_for_update()
+                        .select_related("service_item"),
+                        pk=snapshot.work_item_id,
+                        job_card=job_card,
+                    )
+
+                    current_values = (
+                        item.service_item.name,
+                        item.quantity,
+                        item.labour_rate,
+                        item.discount_amount,
+                        item.tax_percentage,
+                    )
+
+                    snapshot_values = (
+                        snapshot.description,
+                        snapshot.quantity,
+                        snapshot.unit_price,
+                        snapshot.discount_amount,
+                        snapshot.tax_percentage,
+                    )
+
+                    if current_values != snapshot_values:
+                        raise ValidationError({
+                            "consent": (
+                                "A work item has changed since this "
+                                "request was created. Please request "
+                                "customer consent again."
+                            )
+                        })
+
+                    if item.consent_status != JobWorkItem.ConsentStatus.PENDING:
+                        raise ValidationError({
+                            "consent": "A work item is no longer pending."
+                        })
+
+                    ConsentLog.objects.create(
+                        job_card=job_card,
+                        work_item=item,
+                        item_type=ConsentLog.ItemType.WORK,
+                        decision=decision,
+                        quantity=item.quantity,
+                        unit_price=item.labour_rate,
+                        discount_amount=item.discount_amount,
+                        notes="Customer decision submitted through public consent link.",
+                        consent_channel=ConsentLog.ConsentChannel.ONLINE,
+                        consenting_person=customer_name,
+                        customer_ip=customer_ip,
+                        consent_round=consent_request.consent_round,
+                        recorded_by=None,
+                    )
+
+                    item.consent_status = decision
+                    item.save(
+                        update_fields=["consent_status", "updated_at"]
+                    )
+
+                    linked_parts = list(
+                        JobPartItem.objects.select_for_update()
+                        .filter(
+                            job_card=job_card,
+                            work_item=item,
+                        )
+                    )
+
+                    for part in linked_parts:
+                        if part.consent_status != JobPartItem.ConsentStatus.PENDING:
+                            raise ValidationError({
+                                "consent": (
+                                    "A linked part is no longer pending. "
+                                    "Please create a new consent request."
+                                )
+                            })
+
+                        ConsentLog.objects.create(
+                            job_card=job_card,
+                            part_item=part,
+                            item_type=ConsentLog.ItemType.PART,
+                            decision=decision,
+                            quantity=part.quantity,
+                            unit_price=part.unit_price,
+                            discount_amount=part.discount_amount,
+                            notes="Consent inherited from parent work item through online customer consent.",
+                            consent_channel=ConsentLog.ConsentChannel.ONLINE,
+                            consenting_person=customer_name,
+                            customer_ip=customer_ip,
+                            consent_round=consent_request.consent_round,
+                            recorded_by=None,
+                        )
+
+                        part.consent_status = decision
+                        part.save(
+                            update_fields=["consent_status", "updated_at"]
+                        )
+
+                        linked_parts_count += 1
+
+                elif snapshot.item_type == ConsentRequestItem.ItemType.PART:
+                    item = get_object_or_404(
+                        JobPartItem.objects.select_for_update()
+                        .select_related("part"),
+                        pk=snapshot.part_item_id,
+                        job_card=job_card,
+                    )
+
+                    if item.work_item_id is not None:
+                        raise ValidationError({
+                            "consent": (
+                                "A linked part cannot receive an "
+                                "independent customer decision."
+                            )
+                        })
+
+                    current_values = (
+                        item.part.name,
+                        item.quantity,
+                        item.unit_price,
+                        item.discount_amount,
+                        item.tax_percentage,
+                    )
+
+                    snapshot_values = (
+                        snapshot.description,
+                        snapshot.quantity,
+                        snapshot.unit_price,
+                        snapshot.discount_amount,
+                        snapshot.tax_percentage,
+                    )
+
+                    if current_values != snapshot_values:
+                        raise ValidationError({
+                            "consent": (
+                                "A part has changed since this request "
+                                "was created. Please request consent again."
+                            )
+                        })
+
+                    if item.consent_status != JobPartItem.ConsentStatus.PENDING:
+                        raise ValidationError({
+                            "consent": "A part is no longer pending."
+                        })
+
+                    ConsentLog.objects.create(
+                        job_card=job_card,
+                        part_item=item,
+                        item_type=ConsentLog.ItemType.PART,
+                        decision=decision,
+                        quantity=item.quantity,
+                        unit_price=item.unit_price,
+                        discount_amount=item.discount_amount,
+                        notes="Customer decision submitted through public consent link.",
+                        consent_channel=ConsentLog.ConsentChannel.ONLINE,
+                        consenting_person=customer_name,
+                        customer_ip=customer_ip,
+                        consent_round=consent_request.consent_round,
+                        recorded_by=None,
+                    )
+
+                    item.consent_status = decision
+                    item.save(
+                        update_fields=["consent_status", "updated_at"]
+                    )
+
+                if decision == ConsentLog.ConsentDecision.APPROVED:
+                    approved_count += 1
+                else:
+                    declined_count += 1
+
+            consent_request.status = ConsentRequest.Status.COMPLETED
+            consent_request.completed_at = now
+            consent_request.save(
+                update_fields=["status", "completed_at"]
+            )
+
+        return Response({
+            "message": "Customer consent submitted successfully.",
+            "consent_round": consent_request.consent_round,
+            "status": consent_request.status,
+            "approved_items": approved_count,
+            "declined_items": declined_count,
+            "linked_parts_updated": linked_parts_count,
+            "completed_at": consent_request.completed_at,
+        })
+
+    
 
 class EstimateGenerateView(APIView):
     permission_classes = [IsAuthenticated, IsAdminOrAdvisor]

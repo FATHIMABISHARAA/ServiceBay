@@ -54,6 +54,8 @@ from .views import (
     EstimateListView,
     EstimatePDFView,
     JobWorkItemDetailView,
+    ConsentRequestCreateView,
+    PublicConsentRequestDetailView,
 
 
 )
@@ -328,6 +330,11 @@ urlpatterns = [
         name="job-item-consent",
     ),
     path(
+        "job-cards/<int:job_card_id>/consent-requests/",
+        ConsentRequestCreateView.as_view(),
+        name="create-consent-request",
+    ),
+    path(
         "job-cards/<int:job_card_id>/generate-estimate/",
         EstimateGenerateView.as_view(),
         name="generate-estimate",
@@ -353,5 +360,10 @@ urlpatterns = [
         EstimateListView.as_view(),
         name="estimate-list",
     ),
+    path(
+    "public/consent/<uuid:token>/",
+    PublicConsentRequestDetailView.as_view(),
+    name="public-consent-detail",
+),
 
 ]

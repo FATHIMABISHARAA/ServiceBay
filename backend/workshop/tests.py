@@ -12,6 +12,8 @@ from PIL import Image
 from django.db import connection, DatabaseError, transaction
 from decimal import Decimal
 from django.urls import reverse
+from datetime import timedelta
+from django.utils import timezone
 from .models import (
     WorkshopSettings,
     AuditLog,
@@ -41,6 +43,8 @@ from .models import (
     EstimateComplaint,
 
     EstimateItem,
+    ConsentRequest,
+    ConsentRequestItem,
 )
 
 User = get_user_model()
@@ -3020,6 +3024,121 @@ class WorksheetAPITests(APITestCase):
         )
 
 
+    def test_consent_rounds_progress_from_one_to_three(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        item = self.create_work_item()
+
+        # Round 1: Initial advisor consent.
+        first_response = self.client.post(
+            self.get_consent_url("work", item.id),
+            {
+                "decision": "APPROVED",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
+            format="json",
+        )
+
+        self.assertEqual(first_response.status_code, status.HTTP_200_OK)
+
+        first_log = ConsentLog.objects.filter(
+            work_item=item,
+            event_type=ConsentLog.EventType.DECISION,
+        ).order_by("-id").first()
+
+        self.assertEqual(first_log.consent_round, 1)
+
+        # Change approved work pricing to require Round 2 consent.
+        update_response = self.client.patch(
+            f"{self.work_url}{item.id}/",
+            {"quantity": "3.00"},
+            format="json",
+        )
+
+        self.assertEqual(update_response.status_code, status.HTTP_200_OK)
+
+        reconsent_log = ConsentLog.objects.filter(
+            work_item=item,
+            event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+        ).order_by("-id").first()
+
+        self.assertEqual(reconsent_log.consent_round, 2)
+
+        # Create a public consent request. It must reuse Round 2.
+        request_response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/consent-requests/"
+        )
+
+        self.assertEqual(
+            request_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        consent_request = ConsentRequest.objects.get(
+            id=request_response.data["consent_request_id"]
+        )
+
+        self.assertEqual(consent_request.consent_round, 2)
+
+        snapshot = ConsentRequestItem.objects.get(
+            consent_request=consent_request,
+            item_type=ConsentRequestItem.ItemType.WORK,
+        )
+
+        # Customer approves the item through the public link.
+        self.client.force_authenticate(user=None)
+
+        public_url = reverse(
+            "public-consent-detail",
+            kwargs={"token": consent_request.token},
+        )
+
+        public_response = self.client.post(
+            public_url,
+            {
+                "customer_name": "Test Customer",
+                "approved_item_ids": [snapshot.id],
+            },
+            format="json",
+        )
+
+        self.assertEqual(public_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(public_response.data["consent_round"], 2)
+
+        item.refresh_from_db()
+        self.assertEqual(item.consent_status, "APPROVED")
+
+        second_log = ConsentLog.objects.filter(
+            work_item=item,
+            event_type=ConsentLog.EventType.DECISION,
+        ).order_by("-id").first()
+
+        self.assertEqual(second_log.consent_round, 2)
+
+        # Change approved pricing again. This must create Round 3.
+        self.client.force_authenticate(user=self.advisor)
+
+        second_update_response = self.client.patch(
+            f"{self.work_url}{item.id}/",
+            {"quantity": "4.00"},
+            format="json",
+        )
+
+        self.assertEqual(
+            second_update_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        third_log = ConsentLog.objects.filter(
+            work_item=item,
+            event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+        ).order_by("-id").first()
+
+        self.assertEqual(third_log.consent_round, 3)
+
+
+
     def test_changing_approved_work_discount_requires_reconsent(self):
         self.client.force_authenticate(user=self.advisor)
 
@@ -3030,6 +3149,8 @@ class WorksheetAPITests(APITestCase):
             {
                 "decision": "APPROVED",
                 "notes": "Customer approved.",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
             },
             format="json",
         )
@@ -3094,6 +3215,9 @@ class WorksheetAPITests(APITestCase):
             {
                 "decision": "APPROVED",
                 "notes": "Customer approved work and linked part.",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            
             },
             format="json",
         )
@@ -3195,7 +3319,474 @@ class WorksheetAPITests(APITestCase):
             f"/api/workshop/job-cards/{self.job_card.id}/"
             f"{item_type}/{item_id}/consent/"
         )
+    def create_public_consent_request(self):
+        self.client.force_authenticate(user=self.advisor)
 
+        work_item = self.create_work_item()
+        part_item = self.create_part_item()
+
+        response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/consent-requests/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        consent_request = ConsentRequest.objects.get(
+            id=response.data["consent_request_id"]
+        )
+
+        return consent_request, work_item, part_item
+
+
+    def test_new_consent_request_cancels_previous_pending_request(self):
+        first_request, work_item, part_item = (
+            self.create_public_consent_request()
+        )
+
+        # Create another request while the first is still pending.
+        second_response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/consent-requests/"
+        )
+
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        second_request = ConsentRequest.objects.get(
+            id=second_response.data["consent_request_id"]
+        )
+
+        first_request.refresh_from_db()
+
+        self.assertEqual(
+            first_request.status,
+            ConsentRequest.Status.CANCELLED,
+        )
+
+        self.assertEqual(
+            second_request.status,
+            ConsentRequest.Status.PENDING,
+        )
+
+        self.assertNotEqual(first_request.token, second_request.token)
+
+        # Only the latest link should remain usable.
+        self.client.force_authenticate(user=None)
+
+        first_url = reverse(
+            "public-consent-detail",
+            kwargs={"token": first_request.token},
+        )
+
+        second_url = reverse(
+            "public-consent-detail",
+            kwargs={"token": second_request.token},
+        )
+
+        first_get = self.client.get(first_url)
+        second_get = self.client.get(second_url)
+
+        self.assertEqual(first_get.status_code, status.HTTP_410_GONE)
+        self.assertEqual(second_get.status_code, status.HTTP_200_OK)
+
+
+    def test_expired_consent_request_link_returns_gone(self):
+        consent_request, work_item, part_item = (
+            self.create_public_consent_request()
+        )
+
+        consent_request.expires_at = timezone.now() - timedelta(days=1)
+        consent_request.save(update_fields=["expires_at"])
+
+        self.client.force_authenticate(user=None)
+
+        url = reverse(
+            "public-consent-detail",
+            kwargs={"token": consent_request.token},
+        )
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
+
+        consent_request.refresh_from_db()
+
+        self.assertEqual(
+            consent_request.status,
+            ConsentRequest.Status.EXPIRED,
+        )
+
+    def test_public_consent_link_shows_pending_items_and_totals(self):
+        consent_request, work_item, part_item = (
+            self.create_public_consent_request()
+        )
+
+        self.client.force_authenticate(user=None)
+
+        url = reverse(
+            "public-consent-detail",
+            kwargs={"token": consent_request.token},
+        )
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.assertEqual(
+            response.data["customer"]["name"],
+            self.customer.name,
+        )
+
+        self.assertEqual(
+            response.data["vehicle"]["registration_number"],
+            self.vehicle.registration_number,
+        )
+
+        self.assertEqual(len(response.data["pending_items"]), 2)
+
+        self.assertEqual(
+            response.data["totals"]["current_approved_total"],
+            "0.00",
+        )
+
+        self.assertEqual(
+            response.data["totals"]["pending_total"],
+            "1911.60",
+        )
+
+        self.assertEqual(
+            response.data["totals"]["revised_total_if_all_approved"],
+            "1911.60",
+        )
+
+
+    def test_customer_can_approve_selected_items_and_decline_unselected_items(self):
+        consent_request, work_item, part_item = (
+            self.create_public_consent_request()
+        )
+
+        work_snapshot = ConsentRequestItem.objects.get(
+            consent_request=consent_request,
+            item_type=ConsentRequestItem.ItemType.WORK,
+        )
+
+        url = reverse(
+            "public-consent-detail",
+            kwargs={"token": consent_request.token},
+        )
+
+        self.client.force_authenticate(user=None)
+
+        response = self.client.post(
+            url,
+            {
+                "customer_name": "Worksheet Customer",
+                "approved_item_ids": [work_snapshot.id],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        work_item.refresh_from_db()
+        part_item.refresh_from_db()
+        consent_request.refresh_from_db()
+
+        self.assertEqual(
+            work_item.consent_status,
+            JobWorkItem.ConsentStatus.APPROVED,
+        )
+
+        self.assertEqual(
+            part_item.consent_status,
+            JobPartItem.ConsentStatus.DECLINED,
+        )
+
+        self.assertEqual(
+            consent_request.status,
+            ConsentRequest.Status.COMPLETED,
+        )
+
+        self.assertEqual(response.data["approved_items"], 1)
+        self.assertEqual(response.data["declined_items"], 1)
+
+        self.assertEqual(
+            response.data["consent_round"],
+            consent_request.consent_round,
+        )
+
+        work_log = ConsentLog.objects.get(work_item=work_item)
+        part_log = ConsentLog.objects.get(part_item=part_item)
+
+        for log in [work_log, part_log]:
+            self.assertEqual(
+                log.consent_channel,
+                ConsentLog.ConsentChannel.ONLINE,
+            )
+
+            self.assertEqual(
+                log.consenting_person,
+                "Worksheet Customer",
+            )
+
+            self.assertEqual(
+                log.customer_ip,
+                "127.0.0.1",
+            )
+
+            self.assertEqual(
+                log.consent_round,
+                consent_request.consent_round,
+            )
+
+        self.assertEqual(
+            work_log.decision,
+            ConsentLog.ConsentDecision.APPROVED,
+        )
+
+        self.assertEqual(
+            part_log.decision,
+            ConsentLog.ConsentDecision.DECLINED,
+        )
+
+    def test_public_consent_approves_linked_part_without_duplicate_snapshot(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        work_item = self.create_work_item()
+
+        part_response = self.client.post(
+            self.part_url,
+            {
+                "part": self.part.id,
+                "work_item": work_item.id,
+                "quantity": "1.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            part_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        part_item = JobPartItem.objects.get(
+            job_card=self.job_card,
+            work_item=work_item,
+        )
+
+        request_response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/consent-requests/"
+        )
+
+        self.assertEqual(
+            request_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        consent_request = ConsentRequest.objects.get(
+            id=request_response.data["consent_request_id"]
+        )
+
+        # Only the parent work item should appear in the request.
+        snapshots = ConsentRequestItem.objects.filter(
+            consent_request=consent_request
+        )
+
+        self.assertEqual(snapshots.count(), 1)
+
+        work_snapshot = snapshots.get(
+            item_type=ConsentRequestItem.ItemType.WORK
+        )
+
+        self.assertFalse(
+            snapshots.filter(
+                item_type=ConsentRequestItem.ItemType.PART
+            ).exists()
+        )
+
+        self.client.force_authenticate(user=None)
+
+        url = reverse(
+            "public-consent-detail",
+            kwargs={"token": consent_request.token},
+        )
+
+        response = self.client.post(
+            url,
+            {
+                "customer_name": "Worksheet Customer",
+                "approved_item_ids": [work_snapshot.id],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        work_item.refresh_from_db()
+        part_item.refresh_from_db()
+
+        self.assertEqual(
+            work_item.consent_status,
+            JobWorkItem.ConsentStatus.APPROVED,
+        )
+
+        self.assertEqual(
+            part_item.consent_status,
+            JobPartItem.ConsentStatus.APPROVED,
+        )
+
+        work_log = ConsentLog.objects.get(work_item=work_item)
+        part_log = ConsentLog.objects.get(part_item=part_item)
+
+        self.assertEqual(
+            work_log.decision,
+            ConsentLog.ConsentDecision.APPROVED,
+        )
+
+        self.assertEqual(
+            part_log.decision,
+            ConsentLog.ConsentDecision.APPROVED,
+        )
+
+        self.assertEqual(
+            work_log.consent_round,
+            part_log.consent_round,
+        )
+    def test_public_consent_declining_work_also_declines_linked_part(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        work_item = self.create_work_item()
+
+        part_response = self.client.post(
+            self.part_url,
+            {
+                "part": self.part.id,
+                "work_item": work_item.id,
+                "quantity": "1.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            part_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        part_item = JobPartItem.objects.get(
+            job_card=self.job_card,
+            work_item=work_item,
+        )
+
+        request_response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/consent-requests/"
+        )
+
+        self.assertEqual(
+            request_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        consent_request = ConsentRequest.objects.get(
+            id=request_response.data["consent_request_id"]
+        )
+
+        self.client.force_authenticate(user=None)
+
+        url = reverse(
+            "public-consent-detail",
+            kwargs={"token": consent_request.token},
+        )
+
+        response = self.client.post(
+            url,
+            {
+                "customer_name": "Worksheet Customer",
+                "approved_item_ids": [],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        work_item.refresh_from_db()
+        part_item.refresh_from_db()
+
+        self.assertEqual(
+            work_item.consent_status,
+            JobWorkItem.ConsentStatus.DECLINED,
+        )
+
+        self.assertEqual(
+            part_item.consent_status,
+            JobPartItem.ConsentStatus.DECLINED,
+        )
+
+        work_log = ConsentLog.objects.get(work_item=work_item)
+        part_log = ConsentLog.objects.get(part_item=part_item)
+
+        self.assertEqual(
+            work_log.decision,
+            ConsentLog.ConsentDecision.DECLINED,
+        )
+
+        self.assertEqual(
+            part_log.decision,
+            ConsentLog.ConsentDecision.DECLINED,
+        )
+
+        self.assertEqual(
+            work_log.consent_round,
+            part_log.consent_round,
+        )
+
+    def test_completed_public_consent_request_cannot_be_submitted_again(self):
+        consent_request, work_item, part_item = (
+            self.create_public_consent_request()
+        )
+
+        work_snapshot = ConsentRequestItem.objects.get(
+            consent_request=consent_request,
+            item_type=ConsentRequestItem.ItemType.WORK,
+        )
+
+        url = reverse(
+            "public-consent-detail",
+            kwargs={"token": consent_request.token},
+        )
+
+        self.client.force_authenticate(user=None)
+
+        first_response = self.client.post(
+            url,
+            {
+                "customer_name": "Worksheet Customer",
+                "approved_item_ids": [work_snapshot.id],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        second_response = self.client.post(
+            url,
+            {
+                "customer_name": "Worksheet Customer",
+                "approved_item_ids": [],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
     def test_advisor_can_approve_work_item(self):
         self.client.force_authenticate(user=self.advisor)
         item = self.create_work_item()
@@ -3205,9 +3796,12 @@ class WorksheetAPITests(APITestCase):
             {
                 "decision": "APPROVED",
                 "notes": "Customer approved the service.",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
             },
             format="json",
         )
+        print("CONSENT RESPONSE:", response.status_code, response.data)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -3227,10 +3821,13 @@ class WorksheetAPITests(APITestCase):
 
         response = self.client.post(
             self.get_consent_url("part", item.id),
-            {"decision": "APPROVED"},
+            {
+                "decision": "APPROVED",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
             format="json",
         )
-
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         item.refresh_from_db()
@@ -3249,7 +3846,11 @@ class WorksheetAPITests(APITestCase):
 
         response = self.client.post(
             self.get_consent_url("work", item.id),
-            {"decision": "DECLINED"},
+            {
+                "decision": "DECLINED",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
             format="json",
         )
 
@@ -3286,7 +3887,11 @@ class WorksheetAPITests(APITestCase):
 
         first_response = self.client.post(
             url,
-            {"decision": "APPROVED"},
+            {
+                "decision": "APPROVED",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
             format="json",
         )
 
@@ -3297,7 +3902,11 @@ class WorksheetAPITests(APITestCase):
 
         second_response = self.client.post(
             url,
-            {"decision": "DECLINED"},
+            {
+                "decision": "DECLINED",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
             format="json",
         )
 
@@ -3378,7 +3987,11 @@ class WorksheetAPITests(APITestCase):
 
         response = self.client.post(
             url,
-            {"decision": "APPROVED"},
+            {
+                "decision": "APPROVED",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
             format="json",
         )
 
@@ -3396,7 +4009,11 @@ class WorksheetAPITests(APITestCase):
 
         response = self.client.post(
             self.get_consent_url("work", item.id),
-            {"decision": "APPROVED"},
+            {
+                "decision": "APPROVED",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
             format="json",
         )
 
@@ -3433,7 +4050,11 @@ class WorksheetAPITests(APITestCase):
 
         response = self.client.post(
             self.get_consent_url("work", item.id),
-            {"decision": "APPROVED"},
+            {
+                "decision": "APPROVED",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -3461,7 +4082,12 @@ class WorksheetAPITests(APITestCase):
 
         response = self.client.post(
             self.get_consent_url("work", item.id),
-            {"decision": "APPROVED"},
+            {
+                "decision": "APPROVED",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+                
+            },
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)

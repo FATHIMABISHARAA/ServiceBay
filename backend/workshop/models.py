@@ -1548,6 +1548,160 @@ class ConsentLog(models.Model):
         return f"{self.job_card.job_card_number} - {self.item_type} - {self.decision}"
 
 
+class ConsentRequest(models.Model):
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        COMPLETED = "COMPLETED", "Completed"
+        EXPIRED = "EXPIRED", "Expired"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    token = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+
+    job_card = models.ForeignKey(
+        JobCard,
+        on_delete=models.PROTECT,
+        related_name="consent_requests",
+    )
+
+    consent_round = models.PositiveIntegerField()
+
+    status = models.CharField(
+        max_length=15,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_consent_requests",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return (
+            f"{self.job_card.job_card_number} "
+            f"- Consent Round {self.consent_round}"
+        )
+
+
+class ConsentRequestItem(models.Model):
+
+    class ItemType(models.TextChoices):
+        WORK = "WORK", "Work"
+        PART = "PART", "Part"
+
+    consent_request = models.ForeignKey(
+        ConsentRequest,
+        on_delete=models.PROTECT,
+        related_name="items",
+    )
+
+    item_type = models.CharField(
+        max_length=10,
+        choices=ItemType.choices,
+    )
+
+    work_item = models.ForeignKey(
+        JobWorkItem,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="consent_request_items",
+    )
+
+    part_item = models.ForeignKey(
+        JobPartItem,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="consent_request_items",
+    )
+
+    description = models.CharField(max_length=255)
+
+    quantity = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+    )
+
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+    )
+
+    discount_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+    )
+    tax_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+    )
+
+    class Meta:
+        ordering = ["id"]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if self.item_type == self.ItemType.WORK:
+            if not self.work_item_id or self.part_item_id:
+                raise ValidationError(
+                    "Work request item must reference exactly one work item."
+                )
+
+        elif self.item_type == self.ItemType.PART:
+            if not self.part_item_id or self.work_item_id:
+                raise ValidationError(
+                    "Part request item must reference exactly one part item."
+                )
+
+        else:
+            raise ValidationError("Invalid consent request item type.")
+
+        if self.consent_request_id:
+            if self.item_type == self.ItemType.WORK:
+                if (
+                    self.work_item.job_card_id
+                    != self.consent_request.job_card_id
+                ):
+                    raise ValidationError(
+                        "Work item must belong to the request's job card."
+                    )
+            else:
+                if (
+                    self.part_item.job_card_id
+                    != self.consent_request.job_card_id
+                ):
+                    raise ValidationError(
+                        "Part item must belong to the request's job card."
+                    )
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.description
+
+
+
 class Estimate(models.Model):
 
     class Status(models.TextChoices):
