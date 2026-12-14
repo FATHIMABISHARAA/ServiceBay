@@ -70,9 +70,19 @@ export default function VehicleMakesModels() {
     }
   }
 
-  useEffect(() => {
-    loadData()
-  }, [])
+    useEffect(() => {
+      let cancelled = false
+
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          loadData()
+        }
+      })
+
+      return () => {
+        cancelled = true
+      }
+    }, [])
 
   function handleMakeChange(event) {
     const { name, value, type, checked } = event.target

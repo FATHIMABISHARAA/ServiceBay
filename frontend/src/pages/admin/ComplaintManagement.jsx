@@ -153,7 +153,7 @@ function ComplaintManagement() {
         )
 
         await fetchCategories()
-    } catch (err) {
+    } catch {
         setError('Failed to update category status.')
     }
     }
@@ -167,7 +167,7 @@ function ComplaintManagement() {
         )
 
         await fetchCategories()
-    } catch (err) {
+    } catch {
         setError('Failed to delete complaint category.')
     }
 }
@@ -231,7 +231,7 @@ const handleToggleItem = async (item) => {
     )
 
     await fetchItems()
-  } catch (err) {
+  } catch {
     setError('Failed to update complaint item status.')
   }
 }
@@ -245,7 +245,7 @@ const handleDeleteItem = async (item) => {
     )
 
     await fetchItems()
-  } catch (err) {
+  } catch {
     setError('Failed to delete complaint item.')
   }
 }
@@ -307,7 +307,7 @@ const handleToggleMapping = async (mapping) => {
       { is_active: !mapping.is_active }
     )
     await fetchMappings()
-  } catch (err) {
+  } catch {
     setError('Failed to update mapping status.')
   }
 }
@@ -320,28 +320,38 @@ const handleDeleteMapping = async (mapping) => {
       `/workshop/complaint-service-maps/${mapping.id}/delete/`
     )
     await fetchMappings()
-  } catch (err) {
+  } catch {
     setError('Failed to delete complaint service mapping.')
   }
 }
 
 
-  useEffect(() => {
-    if (activeTab === 'categories') {
-        fetchCategories()
-    }
+    useEffect(() => {
+      let cancelled = false
 
-    if (activeTab === 'items') {
-        fetchCategories()
-        fetchItems()
-    }
+      Promise.resolve().then(() => {
+        if (cancelled) return
 
-    if (activeTab === 'mappings') {
-        fetchCategories()
-        fetchItems()
-        fetchServices()
-        fetchMappings()
-    }
+        if (activeTab === 'categories') {
+          fetchCategories()
+        }
+
+        if (activeTab === 'items') {
+          fetchCategories()
+          fetchItems()
+        }
+
+        if (activeTab === 'mappings') {
+          fetchCategories()
+          fetchItems()
+          fetchServices()
+          fetchMappings()
+        }
+      })
+
+      return () => {
+        cancelled = true
+      }
     }, [activeTab])
 
   return (
@@ -925,3 +935,4 @@ const handleDeleteMapping = async (mapping) => {
 }
 
 export default ComplaintManagement
+

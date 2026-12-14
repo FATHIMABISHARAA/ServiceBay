@@ -39,7 +39,17 @@ export default function EstimateManagement() {
   }
 
   useEffect(() => {
-    fetchEstimates()
+    let cancelled = false
+
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        fetchEstimates()
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   async function handleSend(estimateId) {

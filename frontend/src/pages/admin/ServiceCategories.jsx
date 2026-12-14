@@ -45,9 +45,19 @@ export default function ServiceCategories() {
     }
   }
 
-  useEffect(() => {
-    loadCategories()
-  }, [])
+    useEffect(() => {
+      let cancelled = false
+
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          loadCategories()
+        }
+      })
+
+      return () => {
+        cancelled = true
+      }
+    }, [])
 
   function handleChange(event) {
     const { name, value, type, checked } = event.target

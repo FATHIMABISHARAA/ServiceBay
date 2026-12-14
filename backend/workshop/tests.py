@@ -1773,6 +1773,48 @@ class ServicePackageAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data), 1)
 
+
+    def test_advisor_can_list_active_service_packages(self):
+        ServicePackage.objects.create(
+            name="Advisor Package",
+            created_by=self.admin,
+        )
+
+        advisor = User.objects.create_user(
+            username="packageadvisor",
+            password="testpass123",
+            role="ADVISOR",
+        )
+
+        self.client.force_authenticate(user=advisor)
+
+        response = self.client.get(
+            "/api/workshop/service-packages/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["name"], "Advisor Package")
+
+    def test_advisor_cannot_create_service_package(self):
+        advisor = User.objects.create_user(
+            username="packageadvisorcreate",
+            password="testpass123",
+            role="ADVISOR",
+        )
+
+        self.client.force_authenticate(user=advisor)
+
+        response = self.client.post(
+            "/api/workshop/service-packages/",
+            {"name": "Unauthorized Package"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
     def test_update_service_package(self):
         package = ServicePackage.objects.create(
             name="Basic Package",
@@ -1875,6 +1917,51 @@ class ServicePackageItemAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data), 1)
 
+    def test_advisor_can_list_active_service_package_items(self):
+        ServicePackageItem.objects.create(
+            service_package=self.package,
+            service_item=self.service_item,
+            created_by=self.admin,
+        )
+
+        advisor = User.objects.create_user(
+            username="packageitemadvisor",
+            password="testpass123",
+            role="ADVISOR",
+        )
+
+        self.client.force_authenticate(user=advisor)
+
+        response = self.client.get(
+            "/api/workshop/service-package-items/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+    def test_advisor_cannot_create_service_package_item(self):
+        advisor = User.objects.create_user(
+            username="packageitemadvisorcreate",
+            password="testpass123",
+            role="ADVISOR",
+        )
+
+        self.client.force_authenticate(user=advisor)
+
+        response = self.client.post(
+            "/api/workshop/service-package-items/",
+            {
+                "service_package": self.package.id,
+                "service_item": self.service_item.id,
+                "quantity": "1.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
     def test_update_service_package_item(self):
         package_item = ServicePackageItem.objects.create(
             service_package=self.package,
@@ -2296,6 +2383,10 @@ class JobCardAPITests(APITestCase):
         self.assertEqual(
             response.data["job_card_number"],
             job_card.job_card_number,
+        )
+        self.assertEqual(
+            response.data["customer_phone"],
+            "9876500001",
         )
 
     def test_job_card_saves_selected_master_complaint(self):
@@ -5156,4 +5247,337 @@ class WorksheetAPITests(APITestCase):
         self.assertEqual(
             response.status_code,
             status.HTTP_403_FORBIDDEN,
+        )
+
+
+
+class ApplyServicePackageAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="applypackageadmin",
+            password="testpass123",
+            role="ADMIN",
+        )
+
+        self.advisor = User.objects.create_user(
+            username="applypackageadvisor",
+            password="testpass123",
+            role="ADVISOR",
+            max_discount_percentage="10.00",
+        )
+
+        self.customer = Customer.objects.create(
+            name="Package Application Customer",
+            phone="9876500099",
+        )
+
+        self.make = VehicleMake.objects.create(
+            name="Package Application Make",
+        )
+
+        self.vehicle_model = VehicleModel.objects.create(
+            make=self.make,
+            name="Package Application Model",
+            vehicle_segment="HATCHBACK",
+        )
+
+        self.vehicle = Vehicle.objects.create(
+            customer=self.customer,
+            vehicle_model=self.vehicle_model,
+            registration_number="KL10PK1234",
+        )
+
+        self.job_card = JobCard.objects.create(
+            customer=self.customer,
+            vehicle=self.vehicle,
+            odometer_reading=15000,
+            created_by=self.admin,
+        )
+
+        self.category = ServiceCategory.objects.create(
+            name="Package Application Category",
+        )
+
+        self.service_item = ServiceItem.objects.create(
+            category=self.category,
+            code="APPLY001",
+            name="Package Application Service",
+            tax_percentage="18.00",
+        )
+
+        self.service_price = ServiceItemPrice.objects.create(
+            service_item=self.service_item,
+            vehicle_segment="HATCHBACK",
+            labour_rate="500.00",
+        )
+
+        self.package = ServicePackage.objects.create(
+            name="Package Application Test",
+            created_by=self.admin,
+        )
+
+        self.url = (
+            f"/api/workshop/job-cards/{self.job_card.id}/"
+            "apply-service-package/"
+        )
+
+        self.client.force_authenticate(user=self.advisor)
+
+    def test_advisor_can_apply_service_package(self):
+
+        ServicePackageItem.objects.create(
+            service_package=self.package,
+            service_item=self.service_item,
+            quantity="2.00",
+            created_by=self.admin,
+        )
+
+        response = self.client.post(
+            self.url,
+            {"service_package": self.package.id},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.assertEqual(response.data["applied_count"], 1)
+
+        item = JobWorkItem.objects.get(
+            job_card=self.job_card,
+            service_item=self.service_item,
+        )
+
+        self.assertEqual(item.quantity, 2)
+        self.assertEqual(item.labour_rate, 500)
+        self.assertEqual(item.tax_percentage, 18)
+        self.assertEqual(item.consent_status, "PENDING")
+
+    def test_package_application_rolls_back_if_price_is_missing(self):
+
+        ServicePackageItem.objects.create(
+            service_package=self.package,
+            service_item=self.service_item,
+            quantity="1.00",
+            created_by=self.admin,
+        )
+
+        second_service = ServiceItem.objects.create(
+            category=self.category,
+            code="APPLY002",
+            name="Service Without Segment Price",
+            tax_percentage="18.00",
+        )
+
+        ServicePackageItem.objects.create(
+            service_package=self.package,
+            service_item=second_service,
+            quantity="1.00",
+            created_by=self.admin,
+        )
+
+        response = self.client.post(
+            self.url,
+            {"service_package": self.package.id},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertEqual(
+            JobWorkItem.objects.filter(
+                job_card=self.job_card,
+            ).count(),
+            0,
+        )
+
+    def test_cannot_apply_package_without_active_items(self):
+
+        response = self.client.post(
+            self.url,
+            {"service_package": self.package.id},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertEqual(
+            JobWorkItem.objects.filter(
+                job_card=self.job_card,
+            ).count(),
+            0,
+        )
+
+    def test_cannot_apply_inactive_package(self):
+
+        self.package.is_active = False
+        self.package.save()
+
+        response = self.client.post(
+            self.url,
+            {"service_package": self.package.id},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        self.assertEqual(
+            JobWorkItem.objects.filter(
+                job_card=self.job_card,
+            ).count(),
+            0,
+        )
+
+    def test_same_service_item_can_be_added_twice(self):
+
+        first_response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/work-items/",
+            {
+                "service_item": self.service_item.id,
+                "quantity": "1.00",
+                "discount_amount": "0.00",
+            },
+            format="json",
+        )
+
+        second_response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/work-items/",
+            {
+                "service_item": self.service_item.id,
+                "quantity": "2.00",
+                "discount_amount": "0.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        items = JobWorkItem.objects.filter(
+            job_card=self.job_card,
+            service_item=self.service_item,
+        )
+
+        self.assertEqual(items.count(), 2)
+
+    def test_missing_service_package_id_returns_400(self):
+
+        response = self.client.post(
+            self.url,
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertIn("service_package", response.data)
+
+        self.assertEqual(
+            JobWorkItem.objects.filter(
+                job_card=self.job_card,
+            ).count(),
+            0,
+        )
+
+
+    def test_invalid_service_package_id_returns_404(self):
+
+        response = self.client.post(
+            self.url,
+            {"service_package": 999999},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        self.assertEqual(
+            JobWorkItem.objects.filter(
+                job_card=self.job_card,
+            ).count(),
+            0,
+        )
+
+
+    def test_technician_cannot_apply_service_package(self):
+
+        technician = User.objects.create_user(
+            username="applypackagetechnician",
+            password="testpass123",
+            role="TECHNICIAN",
+        )
+
+        self.client.force_authenticate(user=technician)
+
+        response = self.client.post(
+            self.url,
+            {"service_package": self.package.id},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.assertEqual(
+            JobWorkItem.objects.filter(
+                job_card=self.job_card,
+            ).count(),
+            0,
+        )
+
+
+    def test_cannot_apply_package_to_invalid_job_card_status(self):
+
+        self.job_card.status = "COMPLETED"
+        self.job_card.save(update_fields=["status"])
+
+        ServicePackageItem.objects.create(
+            service_package=self.package,
+            service_item=self.service_item,
+            quantity="1.00",
+            created_by=self.admin,
+        )
+
+        response = self.client.post(
+            self.url,
+            {"service_package": self.package.id},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertEqual(
+            JobWorkItem.objects.filter(
+                job_card=self.job_card,
+            ).count(),
+            0,
         )

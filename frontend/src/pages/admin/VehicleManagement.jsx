@@ -73,9 +73,19 @@ export default function VehicleManagement() {
     }
   }
 
-  useEffect(() => {
-    loadData()
-  }, [])
+    useEffect(() => {
+      let cancelled = false
+
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          loadData()
+        }
+      })
+
+      return () => {
+        cancelled = true
+      }
+    }, [])
 
   function handleChange(event) {
     const { name, value, type, checked } = event.target

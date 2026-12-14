@@ -55,7 +55,6 @@ function JobCardManagement() {
   const [complaintItems, setComplaintItems] = useState([])
   const [complaintSearch, setComplaintSearch] = useState('')
   const [customComplaint, setCustomComplaint] = useState('')
-  const [complaintLoading, setComplaintLoading] = useState(false)
   const [form, setForm] = useState(initialForm)
   const [photoFiles, setPhotoFiles] = useState(initialPhotos)
   const [photoPreviews, setPhotoPreviews] = useState({})
@@ -121,7 +120,17 @@ function JobCardManagement() {
   }, [])
 
   useEffect(() => {
-    fetchData()
+    let cancelled = false
+
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        fetchData()
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
   }, [fetchData])
 
   // Clean up preview URLs when this component unmounts.
@@ -272,9 +281,10 @@ function JobCardManagement() {
         )
         } catch (error) {
           throw new Error(
-              `Failed to upload ${item.label}: ${
+            `Failed to upload ${item.label}: ${
               JSON.stringify(error.response?.data || error.message)
-              }`
+            }`,
+            { cause: error }
           )
         }
     }
@@ -315,7 +325,8 @@ function JobCardManagement() {
       throw new Error(
         `Signature upload failed: ${JSON.stringify(
           err.response?.data || err.message
-        )}`
+        )}`,
+        { cause: err }
       )
     }
   }

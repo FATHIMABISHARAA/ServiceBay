@@ -54,9 +54,19 @@ export default function CustomerManagement() {
   }
 
   // Load customers when page opens
-  useEffect(() => {
-    loadCustomers()
-  }, [])
+    useEffect(() => {
+      let cancelled = false
+
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          loadCustomers()
+        }
+      })
+
+      return () => {
+        cancelled = true
+      }
+    }, [])
 
   // Open add form
   function openAddForm() {

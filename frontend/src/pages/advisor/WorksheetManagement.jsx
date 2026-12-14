@@ -1,14 +1,13 @@
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
+import { getDuplicatePackageServices } from '../../utils/servicePackageUtils'
 import {
   ArrowLeft,
   Plus,
   ClipboardList,
   Package,
   CheckCircle,
-  XCircle,
-  Clock,
   FileText,
   RefreshCw,
 } from 'lucide-react'
@@ -22,6 +21,10 @@ const WorksheetManagement = () => {
   const [partItems, setPartItems] = useState([])
   const [serviceItems, setServiceItems] = useState([])
   const [parts, setParts] = useState([])
+  const [servicePackages, setServicePackages] = useState([])
+  const [packageItems, setPackageItems] = useState([])
+  const [selectedPackage, setSelectedPackage] = useState('')
+  const [duplicatePackageWarning, setDuplicatePackageWarning] = useState(null)
   const [jobCard, setJobCard] = useState(null)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
@@ -46,36 +49,56 @@ const WorksheetManagement = () => {
   const [consentLink, setConsentLink] = useState('')
   const [generatingConsentLink, setGeneratingConsentLink] = useState(false)
 
-  const loadData = async () => {
-    try {
+  
+  const loadData = useCallback(async (showLoading = true) => {
+    if (showLoading) {
       setLoading(true)
-      setError('')
+    }
 
+    try {
       const [
         workResponse,
         partResponse,
         serviceResponse,
         catalogPartResponse,
         jobCardResponse,
+        packageResponse,
+        packageItemResponse,
       ] = await Promise.all([
         api.get(`/workshop/job-cards/${jobCardId}/work-items/`),
         api.get(`/workshop/job-cards/${jobCardId}/part-items/`),
         api.get('/workshop/service-items/'),
         api.get('/workshop/parts/'),
         api.get(`/workshop/job-cards/${jobCardId}/`),
+        api.get('/workshop/service-packages/'),
+        api.get('/workshop/service-package-items/'),
       ])
 
       setWorkItems(workResponse.data.results || workResponse.data)
       setPartItems(partResponse.data.results || partResponse.data)
       setJobCard(jobCardResponse.data)
+
       setServiceItems(
         (serviceResponse.data.results || serviceResponse.data)
           .filter((item) => item.is_active)
       )
+
       setParts(
         (catalogPartResponse.data.results || catalogPartResponse.data)
           .filter((item) => item.is_active)
       )
+
+      setServicePackages(
+        (packageResponse.data.results || packageResponse.data)
+          .filter((item) => item.is_active)
+      )
+
+      setPackageItems(
+        (packageItemResponse.data.results || packageItemResponse.data)
+          .filter((item) => item.is_active)
+      )
+
+      setError('')
     } catch (err) {
       setError(
         err.response?.data?.detail ||
@@ -84,12 +107,95 @@ const WorksheetManagement = () => {
     } finally {
       setLoading(false)
     }
-  }
-
-  useEffect(() => {
-    loadData()
   }, [jobCardId])
 
+  useEffect(() => {
+    let cancelled = false
+
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        loadData(false)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [loadData]) 
+
+  const findDuplicatePackageServices = () =>
+    getDuplicatePackageServices(
+      workItems,
+      packageItems,
+      selectedPackage
+    )
+  const applyServicePackage = async (confirmDuplicates = false) => {
+    const selected = servicePackages.find(
+      (item) => String(item.id) === String(selectedPackage)
+    )
+
+    if (!selected) {
+      setError('Please select a service package.')
+      return
+    }
+
+    const items = packageItems.filter(
+      (item) => String(item.service_package) === String(selected.id)
+    )
+
+    if (items.length === 0) {
+      setError('This package has no active service items.')
+      return
+    }
+
+    const duplicates = findDuplicatePackageServices()
+
+    if (!confirmDuplicates && duplicates.length > 0) {
+      setDuplicatePackageWarning(duplicates)
+      return
+    }
+
+    if (confirmDuplicates && !duplicatePackageWarning) {
+      setError('Please review the duplicate warning before confirming.')
+      return
+    }
+
+    setDuplicatePackageWarning(null)
+
+    try {
+      setSubmitting(true)
+      setError('')
+      setSuccess('')
+
+      const response = await api.post(
+        `/workshop/job-cards/${jobCardId}/apply-service-package/`,
+        {
+          service_package: Number(selectedPackage),
+        }
+      )
+
+      const appliedCount = response.data.applied_count
+
+      setSelectedPackage('')
+      setDuplicatePackageWarning(null)
+
+      setSuccess(
+        `${selected.name} applied successfully. ${appliedCount} service items added as pending consent.`
+      )
+
+      await loadData()
+    } catch (err) {
+      setError(
+        JSON.stringify(
+          err.response?.data || 'Unable to apply service package.'
+        )
+      )
+
+      await loadData()
+    } finally {
+      setSubmitting(false)
+    }
+  }
   const addWorkItem = async (e) => {
     e.preventDefault()
 
@@ -587,7 +693,137 @@ const WorksheetManagement = () => {
           </div>
         )}
       </section>
+      
+      <section className="rounded-xl border bg-white p-5">
+        <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold">
+          <Package size={20} />
+          Apply Service Package
+        </h2>
 
+        {servicePackages.length === 0 ? (
+          <p className="text-sm text-gray-500">
+            No active service packages available.
+          </p>
+        ) : (
+          <>
+            <select
+              value={selectedPackage}
+              onChange={(e) => {
+                setSelectedPackage(e.target.value)
+                setDuplicatePackageWarning(null)
+              }}
+              className="mb-4 w-full rounded-lg border p-3"
+            >
+              <option value="">Select service package</option>
+
+              {servicePackages.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+
+            {selectedPackage && (
+              <div className="mb-4 rounded-lg bg-gray-50 p-4">
+                <h3 className="mb-2 font-medium">
+                  Included Services
+                </h3>
+
+                {packageItems.filter(
+                  (item) =>
+                    String(item.service_package) === String(selectedPackage)
+                ).length === 0 ? (
+                  <p className="text-sm text-gray-500">
+                    No active services found in this package.
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {packageItems
+                      .filter(
+                        (item) =>
+                          String(item.service_package) === String(selectedPackage)
+                      )
+                      .map((item) => (
+                        <li
+                          key={item.id}
+                          className="flex justify-between text-sm"
+                        >
+                          <span>{item.service_item_name}</span>
+                          <span className="font-medium">
+                            Qty: {item.quantity}
+                          </span>
+                        </li>
+                      ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {duplicatePackageWarning && (
+              <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-4">
+                <h3 className="font-semibold text-amber-800">
+                  Duplicate services detected
+                </h3>
+
+                <p className="mt-1 text-sm text-amber-700">
+                  The following services are already present in this worksheet:
+                </p>
+
+                <ul className="mt-2 list-disc pl-5 text-sm text-amber-800">
+                  {duplicatePackageWarning.map((item) => (
+                    <li key={item.id}>{item.service_item_name}</li>
+                  ))}
+                </ul>
+
+                <p className="mt-2 text-sm text-amber-700">
+                  Do you want to add these services again?
+                </p>
+
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => applyServicePackage(true)}
+                    disabled={submitting}
+                    className="rounded-lg bg-amber-600 px-4 py-2 text-sm text-white disabled:opacity-50"
+                  >
+                    Confirm and Apply
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDuplicatePackageWarning(null)
+                      setError('')
+
+                      }}
+                    disabled={submitting}
+                    className="rounded-lg border border-gray-300 px-4 py-2 text-sm"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={applyServicePackage}
+              disabled={
+                submitting ||
+                !selectedPackage ||
+                !packageItems.some(
+                  (item) =>
+                    String(item.service_package) === String(selectedPackage)
+                )
+              }
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 p-3 text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Plus size={18} />
+              Apply Package
+            </button>
+          </>
+        )}
+      </section>
 
       <section className="rounded-xl border bg-white p-5">
         <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold">

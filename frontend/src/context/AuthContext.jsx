@@ -1,20 +1,17 @@
-
 import {
-  createContext,
-  useContext,
+  useCallback,
   useEffect,
   useState,
 } from 'react'
 
 import api from '../api/axios'
-
-const AuthContext = createContext(null)
+import AuthContext from './AuthContext'
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
 
-  async function fetchCurrentUser() {
+  const fetchCurrentUser = useCallback(async () => {
     try {
       const response = await api.get('/auth/me/')
       setUser(response.data.user)
@@ -25,11 +22,21 @@ export function AuthProvider({ children }) {
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
 
   useEffect(() => {
-    fetchCurrentUser()
-  }, [])
+    let cancelled = false
+
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        fetchCurrentUser()
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [fetchCurrentUser])
 
   async function login(username, password) {
     await api.get('/auth/csrf/')
@@ -65,8 +72,4 @@ export function AuthProvider({ children }) {
       {children}
     </AuthContext.Provider>
   )
-}
-
-export function useAuth() {
-  return useContext(AuthContext)
 }

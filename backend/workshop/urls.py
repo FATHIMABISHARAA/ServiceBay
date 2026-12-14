@@ -46,6 +46,7 @@ from .views import (
     JobCardDetailView,
     JobPhotoListCreateView,
     JobWorkItemListCreateView,
+    ApplyServicePackageView,
     JobPartItemListCreateView,
     JobItemConsentView,
     EstimateGenerateView,
@@ -313,6 +314,12 @@ urlpatterns = [
         "job-cards/<int:job_card_id>/work-items/",
         JobWorkItemListCreateView.as_view(),
         name="job-work-items",
+    ),
+
+    path(
+        "job-cards/<int:job_card_id>/apply-service-package/",
+        ApplyServicePackageView.as_view(),
+        name="apply-service-package",
     ),
     path(
         "job-cards/<int:job_card_id>/work-items/<int:item_id>/",

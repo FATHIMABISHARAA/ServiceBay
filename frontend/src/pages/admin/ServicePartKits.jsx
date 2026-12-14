@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Plus, Pencil, Trash2, RefreshCw, X } from 'lucide-react'
 import api from '../../api/axios'
 
@@ -48,31 +48,41 @@ function ServicePartKits() {
     return 'Something went wrong. Please try again.'
   }
 
-  const fetchData = async () => {
-    setLoading(true)
-    setError('')
+    const fetchData = useCallback(async () => {
+      setLoading(true)
+      setError('')
 
-    try {
-      const [kitsResponse, servicesResponse, partsResponse] =
-        await Promise.all([
-          api.get('/workshop/service-part-kits/'),
-          api.get('/workshop/service-items/'),
-          api.get('/workshop/parts/'),
-        ])
+      try {
+        const [kitsResponse, servicesResponse, partsResponse] =
+          await Promise.all([
+            api.get('/workshop/service-part-kits/'),
+            api.get('/workshop/service-items/'),
+            api.get('/workshop/parts/'),
+          ])
 
-      setKits(getList(kitsResponse.data))
-      setServices(getList(servicesResponse.data))
-      setParts(getList(partsResponse.data))
-    } catch (err) {
-      setError(getErrorMessage(err))
-    } finally {
-      setLoading(false)
-    }
-  }
+        setKits(getList(kitsResponse.data))
+        setServices(getList(servicesResponse.data))
+        setParts(getList(partsResponse.data))
+      } catch (err) {
+        setError(getErrorMessage(err))
+      } finally {
+        setLoading(false)
+      }
+    }, [])
+    
+    useEffect(() => {
+      let cancelled = false
 
-  useEffect(() => {
-    fetchData()
-  }, [])
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          fetchData()
+        }
+      })
+
+      return () => {
+        cancelled = true
+      }
+    }, [fetchData])
 
   const resetForm = () => {
     setServiceItem('')

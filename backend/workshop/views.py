@@ -803,33 +803,41 @@ class ServicePartKitDeleteView(generics.DestroyAPIView):
             ]
         )
 
+
 class ServicePackageListCreateView(generics.ListCreateAPIView):
 
     serializer_class = ServicePackageSerializer
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        if (
-            not self.request.user.is_superuser
-            and self.request.user.role != "ADMIN"
-        ):
+        user = self.request.user
+
+        if user.is_superuser or user.role == "ADMIN":
+            return ServicePackage.objects.filter(
+                is_deleted=False
+            ).order_by("name")
+
+        if user.role == "ADVISOR":
+            return ServicePackage.objects.filter(
+                is_deleted=False,
+                is_active=True,
+            ).order_by("name")
+
+        raise PermissionDenied(
+            "You do not have permission to view service packages."
+        )
+
+    def create(self, request, *args, **kwargs):
+        user = request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
             raise PermissionDenied(
-                "Only administrators can manage service packages."
+                "Only administrators can create service packages."
             )
 
-        return ServicePackage.objects.filter(
-            is_deleted=False
-        ).order_by("name")
+        return super().create(request, *args, **kwargs)
 
     def perform_create(self, serializer):
-        if (
-            not self.request.user.is_superuser
-            and self.request.user.role != "ADMIN"
-        ):
-            raise PermissionDenied(
-                "Only administrators can manage service packages."
-            )
-
         serializer.save(created_by=self.request.user)
 
 
@@ -878,36 +886,49 @@ class ServicePackageDeleteView(generics.DestroyAPIView):
 
         )
 
+
 class ServicePackageItemListCreateView(generics.ListCreateAPIView):
 
     serializer_class = ServicePackageItemSerializer
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        if (
-            not self.request.user.is_superuser
-            and self.request.user.role != "ADMIN"
-        ):
-            raise PermissionDenied(
-                "Only administrators can manage package items."
-            )
+        user = self.request.user
 
-        return ServicePackageItem.objects.filter(
-            is_deleted=False
+        queryset = ServicePackageItem.objects.filter(
+            is_deleted=False,
+            is_active=True,
+            service_package__is_deleted=False,
+            service_item__is_deleted=False,
         ).select_related(
             "service_package",
             "service_item",
         )
 
-    def perform_create(self, serializer):
-        if (
-            not self.request.user.is_superuser
-            and self.request.user.role != "ADMIN"
-        ):
-            raise PermissionDenied(
-                "Only administrators can manage package items."
+        if user.is_superuser or user.role == "ADMIN":
+            return queryset
+
+        if user.role == "ADVISOR":
+            return queryset.filter(
+                service_package__is_active=True,
+                service_item__is_active=True,
             )
 
+        raise PermissionDenied(
+            "You do not have permission to view package items."
+        )
+
+    def create(self, request, *args, **kwargs):
+        user = request.user
+
+        if not user.is_superuser and user.role != "ADMIN":
+            raise PermissionDenied(
+                "Only administrators can create package items."
+            )
+
+        return super().create(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
 
 
@@ -1123,7 +1144,119 @@ class JobWorkItemListCreateView(generics.ListCreateAPIView):
             )
 
 
-    
+
+class ApplyServicePackageView(APIView):
+
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def post(self, request, job_card_id):
+
+        package_id = request.data.get("service_package")
+
+        if not package_id:
+            raise ValidationError({
+                "service_package": "A service package ID is required."
+            })
+
+        with transaction.atomic():
+
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            validate_worksheet_job_card(job_card)
+
+            package = get_object_or_404(
+                ServicePackage.objects.select_for_update(),
+                pk=package_id,
+                is_active=True,
+                is_deleted=False,
+            )
+
+            package_items = list(
+                ServicePackageItem.objects.filter(
+                    service_package=package,
+                    is_active=True,
+                    is_deleted=False,
+                    service_item__is_active=True,
+                    service_item__is_deleted=False,
+                ).select_related(
+                    "service_item",
+                ).order_by("id")
+            )
+
+            if not package_items:
+                raise ValidationError({
+                    "package": "This package has no active service items."
+                })
+
+            vehicle_segment = (
+                job_card.vehicle.vehicle_model.vehicle_segment
+            )
+
+            created_items = []
+
+            for package_item in package_items:
+
+                service_item = package_item.service_item
+                quantity = package_item.quantity
+                discount_amount = Decimal("0.00")
+
+                try:
+                    price = ServiceItemPrice.objects.get(
+                        service_item=service_item,
+                        vehicle_segment=vehicle_segment,
+                    )
+                except ServiceItemPrice.DoesNotExist:
+                    raise ValidationError({
+                        "service_item": (
+                            f"No labour price is configured for "
+                            f"{service_item.name} for this vehicle segment."
+                        )
+                    })
+
+                labour_rate = price.labour_rate
+                line_subtotal = quantity * labour_rate
+
+                validate_item_discount(
+                    request.user,
+                    line_subtotal,
+                    discount_amount,
+                )
+
+                serializer = JobWorkItemSerializer(
+                    data={
+                        "service_item": service_item.pk,
+                        "quantity": quantity,
+                        "discount_amount": discount_amount,
+                    },
+                    context={"request": request},
+                )
+
+                serializer.is_valid(raise_exception=True)
+
+                created_item = serializer.save(
+                    job_card=job_card,
+                    labour_rate=labour_rate,
+                    tax_percentage=service_item.tax_percentage,
+                )
+
+                created_items.append(created_item)
+
+            return Response(
+                {
+                    "message": "Service package applied successfully.",
+                    "package": package.name,
+                    "applied_count": len(created_items),
+                    "items": JobWorkItemSerializer(
+                        created_items,
+                        many=True,
+                    ).data,
+                },
+                status=status.HTTP_201_CREATED,
+            )
+  
 
 
 class JobWorkItemDetailView(generics.RetrieveUpdateAPIView):
