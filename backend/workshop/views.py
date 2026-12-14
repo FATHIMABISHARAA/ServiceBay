@@ -1,7 +1,7 @@
 
 from rest_framework import generics,permissions
 from rest_framework.permissions import IsAuthenticated,AllowAny
-from accounts.permissions import IsAdmin, IsAdminOrAdvisor
+from accounts.permissions import IsAdmin, IsAdminOrAdvisor, IsTechnician
 from .audit import record_audit_log
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
@@ -87,8 +87,13 @@ from .serializers import (
     ConsentDecisionSerializer,
     EstimateSerializer,
     PublicEstimateSerializer,
+    TechnicianJobCardSerializer,
+    TechnicianFindingSerializer,
 )
-
+from .services import (
+    calculate_line_amounts,
+    recalculate_job_card_totals,
+)
 
 
 class WorkshopSettingsView(generics.RetrieveUpdateAPIView):
@@ -1070,8 +1075,93 @@ def validate_item_discount(user, line_subtotal, discount_amount):
                 f"{maximum_discount} ({discount_limit}%)."
             )
         })
+class TechnicianJobCardListView(generics.ListAPIView):
+    """
+    Technicians can view open job cards without financial information.
+    """
+    serializer_class = TechnicianJobCardSerializer
+    permission_classes = [IsAuthenticated, IsTechnician]
 
-    
+    def get_queryset(self):
+        return (
+            JobCard.objects
+            .filter(
+                status__in=[
+                    JobCard.Status.RECEIVED,
+                    JobCard.Status.WORKSHEET,
+                ]
+            )
+            .select_related(
+                "vehicle",
+                "vehicle__vehicle_model",
+                "vehicle__vehicle_model__make",
+            )
+            .prefetch_related(
+                "complaints",
+                "photos",
+                "work_items__service_item__category",
+                "work_items__added_by",
+            )
+            .order_by("-received_at")
+        )
+
+
+class TechnicianFindingCreateView(APIView):
+    """
+    Allows technicians to submit additional findings.
+    No price or financial fields are accepted from the technician.
+    """
+    permission_classes = [IsAuthenticated, IsTechnician]
+
+    def post(self, request, job_card_id):
+        serializer = TechnicianFindingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            validate_worksheet_job_card(job_card)
+
+            existing = job_card.work_items.aggregate(
+                max_round=Max("round_number"),
+                max_sort=Max("sort_order"),
+            )
+
+            finding = serializer.save(
+                job_card=job_card,
+                service_item=None,
+                source=JobWorkItem.Source.ADDITIONAL,
+                quantity=Decimal("1.00"),
+                labour_rate=Decimal("0.00"),
+                discount_percentage=Decimal("0.00"),
+                discount_amount=Decimal("0.00"),
+                tax_percentage=Decimal("0.00"),
+                line_total=Decimal("0.00"),
+                consent_status=JobWorkItem.ConsentStatus.PENDING,
+                added_by=request.user,
+                round_number=existing["max_round"] or 1,
+                sort_order=(existing["max_sort"] or 0) + 1,
+            )
+
+            record_audit_log(
+                actor=request.user,
+                action="TECHNICIAN_FINDING_ADDED",
+                description="Technician added an additional job finding.",
+                target_type="JobWorkItem",
+                target_id=finding.id,
+                metadata={
+                    "job_card_id": job_card.id,
+                    "job_card_number": job_card.job_card_number,
+                },
+            )
+
+        return Response(
+            TechnicianFindingSerializer(finding).data,
+            status=status.HTTP_201_CREATED,
+        )   
 class JobWorkItemListCreateView(generics.ListCreateAPIView):
 
     serializer_class = JobWorkItemSerializer
@@ -1256,9 +1346,271 @@ class ApplyServicePackageView(APIView):
                 },
                 status=status.HTTP_201_CREATED,
             )
-  
+class TechnicianFindingReviewView(APIView):
+    """
+    Admin/Advisor reviews a technician finding and assigns
+    a catalogue service with the correct vehicle-segment price.
+    Customer consent remains pending.
+    """
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
 
+    def post(self, request, job_card_id, item_id):
+        raw_service_item_id = request.data.get("service_item_id")
 
+        try:
+            service_item_id = int(raw_service_item_id)
+            if service_item_id <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValidationError({
+                "service_item_id": "A valid service item ID is required."
+            })
+
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update().select_related(
+                    "vehicle__vehicle_model"
+                ),
+                pk=job_card_id,
+            )
+
+            validate_worksheet_job_card(job_card)
+
+            item = get_object_or_404(
+                JobWorkItem.objects.select_for_update().select_related(
+                    "added_by",
+                    "service_item",
+                ),
+                pk=item_id,
+                job_card=job_card,
+            )
+
+            if item.service_item_id is not None:
+                raise ValidationError(
+                    "This finding has already been assigned a service."
+                )
+
+            if item.source != JobWorkItem.Source.ADDITIONAL:
+                raise ValidationError(
+                    "Only additional technician findings can be reviewed here."
+                )
+
+            if (
+                item.added_by is None
+                or item.added_by.role != "TECHNICIAN"
+            ):
+                raise ValidationError(
+                    "This item was not submitted by a technician."
+                )
+
+            if item.consent_status != JobWorkItem.ConsentStatus.PENDING:
+                raise ValidationError(
+                    "Only pending technician findings can be reviewed."
+                )
+
+            service_item = get_object_or_404(
+                ServiceItem.objects.select_related("category"),
+                pk=service_item_id,
+                is_active=True,
+                is_deleted=False,
+            )
+
+            segment = (
+                job_card.vehicle.vehicle_model.vehicle_segment
+            )
+
+            service_price = get_object_or_404(
+                ServiceItemPrice,
+                service_item=service_item,
+                vehicle_segment=segment,
+                is_deleted=False,
+            )
+
+            line_values = calculate_line_amounts(
+                item.quantity,
+                service_price.labour_rate,
+                item.discount_amount,
+                service_item.tax_percentage,
+            )
+
+            item.service_item = service_item
+            item.labour_rate = service_price.labour_rate
+            item.tax_percentage = service_item.tax_percentage
+            item.line_total = line_values[4]
+
+            # Preserve the technician's original description.
+            # Do not approve the item during review.
+            item.consent_status = JobWorkItem.ConsentStatus.PENDING
+
+            item.save(update_fields=[
+                "service_item",
+                "labour_rate",
+                "tax_percentage",
+                "line_total",
+                "consent_status",
+                "updated_at",
+            ])
+
+            recalculate_job_card_totals(job_card)
+
+            record_audit_log(
+                actor=request.user,
+                action="TECHNICIAN_FINDING_REVIEWED",
+                description=(
+                    "Technician finding matched to a catalogue service."
+                ),
+                target_type="JobWorkItem",
+                target_id=item.id,
+                metadata={
+                    "job_card_id": job_card.id,
+                    "job_card_number": job_card.job_card_number,
+                    "service_item_id": service_item.id,
+                    "vehicle_segment": segment,
+                },
+            )
+
+        return Response(
+            JobWorkItemSerializer(item).data,
+            status=status.HTTP_200_OK,
+        )
+
+class AdvisorReviewTechnicianFindingView(APIView):
+    """
+    Advisor/Admin reviews a technician finding and assigns
+    a catalogue service with the correct segment-based price.
+
+    Pricing does not mean customer approval.
+    The item remains PENDING until consent is recorded.
+    """
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def post(self, request, job_card_id, item_id):
+        service_item_id = request.data.get("service_item_id")
+
+        try:
+            service_item_id = int(service_item_id)
+            if service_item_id <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValidationError({
+                "service_item_id": "A valid service item ID is required."
+            })
+
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update().select_related(
+                    "vehicle__vehicle_model"
+                ),
+                pk=job_card_id,
+            )
+            validate_worksheet_job_card(job_card)
+
+            item = get_object_or_404(
+                JobWorkItem.objects.select_for_update().select_related(
+                    "added_by",
+                    "service_item",
+                ),
+                pk=item_id,
+                job_card=job_card,
+            )
+
+            if item.service_item_id is not None:
+                raise ValidationError(
+                    "This finding has already been assigned a service."
+                )
+
+            if item.source != JobWorkItem.Source.ADDITIONAL:
+                raise ValidationError(
+                    "Only additional technician findings can be reviewed here."
+                )
+
+            if (
+                not item.added_by
+                or item.added_by.role != "TECHNICIAN"
+            ):
+                raise ValidationError(
+                    "This item was not submitted by a technician."
+                )
+
+            if item.consent_status != JobWorkItem.ConsentStatus.PENDING:
+                raise ValidationError(
+                    "Only pending findings can be reviewed."
+                )
+
+            service_item = get_object_or_404(
+                ServiceItem,
+                pk=service_item_id,
+                is_active=True,
+                is_deleted=False,
+            )
+
+            segment = job_card.vehicle.vehicle_model.vehicle_segment
+
+            service_price = ServiceItemPrice.objects.filter(
+                service_item=service_item,
+                vehicle_segment=segment,
+                is_deleted=False,
+            ).first()
+
+            if service_price is None:
+                raise ValidationError(
+                    f"No active price is configured for this service "
+                    f"and vehicle segment ({segment})."
+                )
+
+            item.service_item = service_item
+            item.labour_rate = service_price.labour_rate
+            item.tax_percentage = service_item.tax_percentage
+
+            # Keep technician findings free of discounts by default.
+            item.discount_percentage = Decimal("0.00")
+            item.discount_amount = Decimal("0.00")
+
+            amounts = calculate_line_amounts(
+                item.quantity,
+                item.labour_rate,
+                item.discount_amount,
+                item.tax_percentage,
+            )
+            item.line_total = amounts[4]
+
+            # Reviewing a finding never grants customer consent.
+            item.consent_status = JobWorkItem.ConsentStatus.PENDING
+
+            item.save(update_fields=[
+                "service_item",
+                "labour_rate",
+                "tax_percentage",
+                "discount_percentage",
+                "discount_amount",
+                "line_total",
+                "consent_status",
+                "updated_at",
+            ])
+
+            recalculate_job_card_totals(job_card)
+
+            record_audit_log(
+                actor=request.user,
+                action="TECHNICIAN_FINDING_REVIEWED",
+                description=(
+                    "Advisor assigned a catalogue service "
+                    "to a technician finding."
+                ),
+                target_type="JobWorkItem",
+                target_id=item.id,
+                metadata={
+                    "job_card_id": job_card.id,
+                    "job_card_number": job_card.job_card_number,
+                    "service_item_id": service_item.id,
+                    "vehicle_segment": segment,
+                },
+            )
+
+        return Response(
+            JobWorkItemSerializer(item).data,
+            status=status.HTTP_200_OK,
+        )
 class JobWorkItemDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = JobWorkItemSerializer
     permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
@@ -1479,6 +1831,15 @@ class JobItemConsentView(APIView):
                     pk=item_id,
                     job_card=job_card,
                 )
+                 # Unpriced technician findings cannot receive consent.
+                if item.service_item_id is None:
+                    raise ValidationError({
+                        "consent": (
+                            "An advisor must review this technician finding "
+                            "and assign a catalogue service before consent "
+                            "can be recorded."
+                        )
+                    })
 
                 unit_price = item.labour_rate
                 log_item_type = ConsentLog.ItemType.WORK
@@ -1618,7 +1979,17 @@ class ConsentRequestCreateView(APIView):
                 .select_related("service_item")
                 .order_by("created_at", "id")
             )
+            # Technician findings must be reviewed and priced first.
+            unreviewed_findings = [
+                item for item in pending_work_items
+                if item.service_item_id is None
+            ]
 
+            if unreviewed_findings:
+                raise ValidationError(
+                    "Review and assign a catalogue service to all "
+                    "technician findings before requesting customer consent."
+                )
             # Collect pending parts, including linked parts.
             # Linked parts will inherit their parent's decision
             # in the public customer decision endpoint.
@@ -1713,7 +2084,7 @@ class ConsentRequestCreateView(APIView):
                     consent_request=consent_request,
                     item_type=ConsentRequestItem.ItemType.WORK,
                     work_item=item,
-                    description=item.service_item.name,
+                    description=item.display_name,
                     quantity=item.quantity,
                     unit_price=item.labour_rate,
                     discount_amount=item.discount_amount,

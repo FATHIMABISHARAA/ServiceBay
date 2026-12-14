@@ -35,6 +35,9 @@ import JobCardManagement from './pages/advisor/JobCardManagement'
 import EstimateManagement from './pages/advisor/EstimateManagement'
 import PublicEstimate from './pages/public/PublicEstimate'
 import PublicConsent from './pages/public/PublicConsent'
+import TechnicianDashboard from './pages/technician/TechnicianDashboard'
+import AdvisorDashboard from './pages/advisor/AdvisorDashboard'
+
 
 function RoleDashboardRedirect() {
   const { user, loading } = useAuth()
@@ -142,12 +145,7 @@ function App() {
           <Route element={<ProtectedRoute allowedRoles={['ADVISOR']} />}>
             <Route
               path="/advisor"
-              element={
-                <Dashboard
-                  title="Advisor Dashboard"
-                  description="Manage customers, vehicles, worksheets and estimates."
-                />
-              }
+              element={<AdvisorDashboard />}
             />
             <Route
               path="/advisor/job-cards/:jobCardId/worksheet"
@@ -171,12 +169,7 @@ function App() {
           <Route element={<ProtectedRoute allowedRoles={['TECHNICIAN']} />}>
             <Route
               path="/technician"
-              element={
-                <Dashboard
-                  title="Technician Dashboard"
-                  description="View assigned jobs and update technical work progress."
-                />
-              }
+              element={<TechnicianDashboard />}
             />
           </Route>
 

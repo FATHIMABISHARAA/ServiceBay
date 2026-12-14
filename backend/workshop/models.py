@@ -28,6 +28,60 @@ class WorkshopSettings(models.Model):
         blank=True,
     )
 
+    logo = models.ImageField(
+        upload_to="workshop/logo/",
+        null=True,
+        blank=True,
+    )
+
+    gstin = models.CharField(
+        max_length=20,
+        blank=True,
+        default="",
+    )
+
+    job_number_prefix = models.CharField(
+        max_length=20,
+        default="JC",
+    )
+
+    estimate_number_prefix = models.CharField(
+        max_length=20,
+        default="EST",
+    )
+
+    estimate_validity_days = models.PositiveSmallIntegerField(
+        default=7,
+        validators=[
+            MinValueValidator(1),
+            MaxValueValidator(365),
+        ],
+    )
+
+    terms_text = models.TextField(
+        blank=True,
+        default=(
+            "1. Estimate is valid for the stated validity period.\n"
+            "2. Additional work discovered during service requires customer approval."
+        ),
+    )
+
+    auto_approval_enabled = models.BooleanField(
+        default=False,
+    )
+
+    auto_approval_threshold = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+
+    primary_colour = models.CharField(
+        max_length=20,
+        default="#1D4ED8",
+    )
+
     opening_time = models.TimeField(
         null=True,
         blank=True,
@@ -92,6 +146,14 @@ class AuditLog(models.Model):
             "WORKSHOP_SETTINGS_UPDATED",
             "Workshop Settings Updated",
         )
+        DISCOUNT_APPLIED = "DISCOUNT_APPLIED", "Discount Applied"
+        PRICE_OVERRIDE = "PRICE_OVERRIDE", "Price Override"
+        CONSENT_RECORDED = "CONSENT_RECORDED", "Consent Recorded"
+        VEHICLE_TRANSFERRED = "VEHICLE_TRANSFERRED", "Vehicle Transferred"
+        CATALOG_UPDATED = "CATALOG_UPDATED", "Catalog Updated"
+        ESTIMATE_GENERATED = "ESTIMATE_GENERATED", "Estimate Generated"
+        ESTIMATE_DECIDED = "ESTIMATE_DECIDED", "Estimate Decided"
+        CALLBACK_REQUESTED = "CALLBACK_REQUESTED", "Callback Requested"
 
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -143,6 +205,17 @@ class AuditLog(models.Model):
 
 class Customer(models.Model):
 
+    class CustomerType(models.TextChoices):
+        INDIVIDUAL = "INDIVIDUAL", "Individual"
+        FLEET = "FLEET", "Fleet"
+
+    code = models.CharField(
+        max_length=30,
+        unique=True,
+        null=True,
+        blank=True,
+    )
+
     name = models.CharField(
         max_length=200,
     )
@@ -150,6 +223,12 @@ class Customer(models.Model):
     phone = models.CharField(
         max_length=20,
         db_index=True,
+    )
+
+    whatsapp_number = models.CharField(
+        max_length=20,
+        blank=True,
+        default="",
     )
 
     alternate_phone = models.CharField(
@@ -163,6 +242,18 @@ class Customer(models.Model):
 
     address = models.TextField(
         blank=True,
+    )
+
+    gstin = models.CharField(
+        max_length=20,
+        blank=True,
+        default="",
+    )
+
+    customer_type = models.CharField(
+        max_length=20,
+        choices=CustomerType.choices,
+        default=CustomerType.INDIVIDUAL,
     )
     is_active = models.BooleanField(
         default=True,
@@ -187,6 +278,12 @@ class Customer(models.Model):
     updated_at = models.DateTimeField(
         auto_now=True,
     )
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if not self.code:
+            self.code = f"CUST-{self.pk:05d}"
+            type(self).objects.filter(pk=self.pk).update(code=self.code)
 
     def __str__(self):
         return f"{self.name} - {self.phone}"
@@ -493,6 +590,13 @@ class ServicePartKit(models.Model):
         default=False,
     )
 
+    vehicle_segment = models.CharField(
+        max_length=20,
+        choices=ServiceItemPrice.VehicleSegment.choices,
+        blank=True,
+        default="",
+    )
+
     is_active = models.BooleanField(
         default=True,
     )
@@ -521,7 +625,7 @@ class ServicePartKit(models.Model):
         ordering = ["service_item__name", "part__name"]
         constraints = [
             models.UniqueConstraint(
-                fields=["service_item", "part"],
+                fields=["service_item", "part", "vehicle_segment"],
                 condition=models.Q(is_deleted=False),
                 name="unique_active_service_part_kit",
             ),
@@ -541,8 +645,41 @@ class ServicePackage(models.Model):
         unique=True,
     )
 
+    code = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+    )
+
     description = models.TextField(
         blank=True,
+    )
+
+    applicable_segment = models.CharField(
+        max_length=20,
+        choices=ServiceItemPrice.VehicleSegment.choices,
+        blank=True,
+        default="",
+    )
+
+    fuel_type = models.CharField(
+        max_length=20,
+        blank=True,
+        default="",
+    )
+
+    odometer_from = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+    )
+
+    odometer_to = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+    )
+
+    is_free_service = models.BooleanField(
+        default=False,
     )
 
     is_active = models.BooleanField(
@@ -598,6 +735,14 @@ class ServicePackageItem(models.Model):
         ],
     )
 
+    is_pre_ticked = models.BooleanField(
+        default=True,
+    )
+
+    sort_order = models.PositiveIntegerField(
+        default=0,
+    )
+
     is_active = models.BooleanField(
         default=True,
     )
@@ -623,7 +768,7 @@ class ServicePackageItem(models.Model):
     )
 
     class Meta:
-        ordering = ["service_package__name", "service_item__name"]
+        ordering = ["service_package__name", "sort_order", "service_item__name"]
         constraints = [
             models.UniqueConstraint(
                 fields=["service_package", "service_item"],
@@ -737,6 +882,20 @@ class VehicleModel(models.Model):
 
 class Vehicle(models.Model):
 
+    class FuelType(models.TextChoices):
+        PETROL = "PETROL", "Petrol"
+        DIESEL = "DIESEL", "Diesel"
+        CNG = "CNG", "CNG"
+        ELECTRIC = "ELECTRIC", "Electric"
+        HYBRID = "HYBRID", "Hybrid"
+
+    class Transmission(models.TextChoices):
+        MANUAL = "MANUAL", "Manual"
+        AUTOMATIC = "AUTOMATIC", "Automatic"
+        AMT = "AMT", "AMT"
+        CVT = "CVT", "CVT"
+        DCT = "DCT", "DCT"
+
     customer = models.ForeignKey(
         Customer,
         on_delete=models.PROTECT,
@@ -752,6 +911,54 @@ class Vehicle(models.Model):
     registration_number = models.CharField(
         max_length=20,
         db_index=True,
+    )
+
+    variant = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+    )
+
+    year = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+    )
+
+    fuel_type = models.CharField(
+        max_length=20,
+        choices=FuelType.choices,
+        blank=True,
+        default="",
+    )
+
+    transmission = models.CharField(
+        max_length=20,
+        choices=Transmission.choices,
+        blank=True,
+        default="",
+    )
+
+    chassis_number = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+    )
+
+    engine_number = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+    )
+
+    current_odometer = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+    )
+
+    colour = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
     )
 
     is_active = models.BooleanField(
@@ -857,6 +1064,10 @@ class ComplaintItem(models.Model):
         blank=True,
     )
 
+    sort_order = models.PositiveIntegerField(
+        default=0,
+    )
+
     is_active = models.BooleanField(
         default=True,
     )
@@ -882,7 +1093,7 @@ class ComplaintItem(models.Model):
     )
 
     class Meta:
-        ordering = ["category__sort_order", "name"]
+        ordering = ["category__sort_order", "sort_order", "name"]
         constraints = [
             models.UniqueConstraint(
                 fields=["category", "name"],
@@ -959,12 +1170,53 @@ class ComplaintServiceMap(models.Model):
         )
 
 
+def get_indian_financial_year(target_date=None):
+    target_date = target_date or timezone.localdate()
+    if target_date.month >= 4:
+        start_year = target_date.year
+    else:
+        start_year = target_date.year - 1
+    end_short = (start_year + 1) % 100
+    return f"{start_year}-{end_short:02d}"
+
+
+class FinancialYearSequence(models.Model):
+    doc_type = models.CharField(max_length=20)
+    financial_year = models.CharField(max_length=20)
+    last_number = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["doc_type", "financial_year"],
+                name="unique_fy_sequence_per_doc_type",
+            )
+        ]
+
+    @classmethod
+    def next_number(cls, doc_type, prefix):
+        from django.db import transaction
+
+        fy = get_indian_financial_year()
+        with transaction.atomic():
+            seq, _ = cls.objects.select_for_update().get_or_create(
+                doc_type=doc_type,
+                financial_year=fy,
+                defaults={"last_number": 0},
+            )
+            seq.last_number += 1
+            seq.save(update_fields=["last_number", "updated_at"])
+            return f"{prefix.strip('/')}/{fy}/{seq.last_number:04d}"
+
+
 class JobCard(models.Model):
 
     class Status(models.TextChoices):
         RECEIVED = "RECEIVED", "Received"
         WORKSHEET = "WORKSHEET", "Worksheet"
-        ESTIMATE = "ESTIMATE", "Estimate"
+        ESTIMATE = "ESTIMATE", "Estimate Sent"
+        APPROVED = "APPROVED", "Approved"
         COMPLETED = "COMPLETED", "Completed"
         CANCELLED = "CANCELLED", "Cancelled"
 
@@ -989,21 +1241,21 @@ class JobCard(models.Model):
         validators=[MinValueValidator(0)],
     )
     fuel_level_percent = models.PositiveSmallIntegerField(
-    default=0,
-    validators=[
-        MinValueValidator(0),
-        MaxValueValidator(100),
-    ],
-)
+        default=0,
+        validators=[
+            MinValueValidator(0),
+            MaxValueValidator(100),
+        ],
+    )
     accessory_checklist = models.JSONField(
-    default=dict,
-    blank=True,
-)
+        default=dict,
+        blank=True,
+    )
     signature = models.ImageField(
-    upload_to="job_cards/signatures/",
-    null=True,
-    blank=True,
-)
+        upload_to="job_cards/signatures/",
+        null=True,
+        blank=True,
+    )
 
     received_at = models.DateTimeField(
         auto_now_add=True,
@@ -1020,8 +1272,54 @@ class JobCard(models.Model):
         default=Status.RECEIVED,
     )
 
+    advisor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="advised_job_cards",
+    )
+
     advisor_notes = models.TextField(
         blank=True,
+    )
+
+    discount_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+    )
+
+    discount_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    tax_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    grand_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    public_token = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
     )
 
     created_by = models.ForeignKey(
@@ -1064,11 +1362,11 @@ class JobCard(models.Model):
         
     def save(self, *args, **kwargs):
         if not self.job_card_number:
-            date_part = timezone.localdate().strftime("%Y%m%d")
-            unique_part = uuid.uuid4().hex[:8].upper()
-
-            self.job_card_number = (
-                f"JC-{date_part}-{unique_part}"
+            ws = WorkshopSettings.objects.first()
+            prefix = ws.job_number_prefix if ws and ws.job_number_prefix else "JC"
+            self.job_card_number = FinancialYearSequence.next_number(
+                "JOB_CARD",
+                prefix,
             )
 
         super().save(*args, **kwargs)
@@ -1107,6 +1405,10 @@ class JobComplaint(models.Model):
         default=False,
     )
 
+    sort_order = models.PositiveIntegerField(
+        default=0,
+    )
+
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -1120,7 +1422,7 @@ class JobComplaint(models.Model):
     )
 
     class Meta:
-        ordering = ["created_at"]
+        ordering = ["sort_order", "created_at"]
 
     def __str__(self):
         return f"{self.job_card.job_card_number} - {self.complaint_name}"
@@ -1133,6 +1435,7 @@ class JobPhoto(models.Model):
         LEFT = "LEFT", "Left Side"
         RIGHT = "RIGHT", "Right Side"
         DAMAGE = "DAMAGE", "Damage"
+        OTHER = "OTHER", "Other"
 
     job_card = models.ForeignKey(
         JobCard,
@@ -1196,6 +1499,12 @@ class JobWorkItem(models.Model):
         DECLINED = "DECLINED", "Declined"
         DEFERRED = "DEFERRED", "Deferred"
 
+    class Source(models.TextChoices):
+        PACKAGE = "PACKAGE", "Package"
+        COMPLAINT = "COMPLAINT", "Complaint"
+        ADDITIONAL = "ADDITIONAL", "Additional"
+        MANUAL = "MANUAL", "Manual"
+
     job_card = models.ForeignKey(
         JobCard,
         on_delete=models.CASCADE,
@@ -1205,7 +1514,21 @@ class JobWorkItem(models.Model):
     service_item = models.ForeignKey(
         ServiceItem,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="job_work_items",
+    )
+
+    custom_label = models.CharField(
+        max_length=200,
+        blank=True,
+        default="",
+    )
+
+    source = models.CharField(
+        max_length=20,
+        choices=Source.choices,
+        default=Source.MANUAL,
     )
 
     quantity = models.DecimalField(
@@ -1219,6 +1542,13 @@ class JobWorkItem(models.Model):
         max_digits=10,
         decimal_places=2,
         validators=[MinValueValidator(0)],
+    )
+
+    discount_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
     )
 
     discount_amount = models.DecimalField(
@@ -1238,20 +1568,41 @@ class JobWorkItem(models.Model):
         ],
     )
 
+    line_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
     consent_status = models.CharField(
         max_length=20,
         choices=ConsentStatus.choices,
         default=ConsentStatus.PENDING,
     )
 
+    added_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="added_work_items",
+    )
+
+    sort_order = models.PositiveIntegerField(default=0)
+    round_number = models.PositiveIntegerField(default=1)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ["created_at"]
+        ordering = ["sort_order", "created_at"]
+
+    @property
+    def display_name(self):
+        return self.service_item.name if self.service_item_id else self.custom_label
 
     def __str__(self):
-        return f"{self.job_card.job_card_number} - {self.service_item.name}"
+        return f"{self.job_card.job_card_number} - {self.display_name}"
 
 
 class JobPartItem(models.Model):
@@ -1293,6 +1644,17 @@ class JobPartItem(models.Model):
         validators=[MinValueValidator(0)],
     )
 
+    is_selected = models.BooleanField(
+        default=True,
+    )
+
+    discount_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+    )
+
     discount_amount = models.DecimalField(
         max_digits=10,
         decimal_places=2,
@@ -1308,6 +1670,12 @@ class JobPartItem(models.Model):
             MinValueValidator(0),
             MaxValueValidator(100),
         ],
+    )
+
+    line_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
     )
 
     consent_status = models.CharField(
@@ -1369,6 +1737,7 @@ class ConsentLog(models.Model):
         IN_PERSON = "IN_PERSON", "In Person"
         ONLINE = "ONLINE", "Online"
         SYSTEM = "SYSTEM", "System"
+        AUTO_THRESHOLD = "AUTO_THRESHOLD", "Auto Threshold"
 
     job_card = models.ForeignKey(
         JobCard,
@@ -1759,6 +2128,26 @@ class Estimate(models.Model):
         default=0,
     )
 
+    valid_until = models.DateField(
+        null=True,
+        blank=True,
+    )
+
+    terms_text = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    superseded = models.BooleanField(
+        default=False,
+    )
+
+    pdf_file = models.FileField(
+        upload_to="estimates/pdfs/",
+        null=True,
+        blank=True,
+    )
+
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -2013,3 +2402,46 @@ class EstimateDecisionLog(models.Model):
 
     def __str__(self):
         return f"{self.estimate.estimate_number} - {self.decision}"
+
+
+class EstimateAdvisedItem(models.Model):
+    class ItemType(models.TextChoices):
+        WORK = "WORK", "Work"
+        PART = "PART", "Part"
+
+    estimate = models.ForeignKey(
+        Estimate,
+        on_delete=models.CASCADE,
+        related_name="advised_items",
+    )
+    item_type = models.CharField(max_length=10, choices=ItemType.choices)
+    description = models.CharField(max_length=255)
+    quantity = models.DecimalField(max_digits=10, decimal_places=2)
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    consent_status = models.CharField(max_length=20)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.estimate.estimate_number} - {self.description} ({self.consent_status})"
+
+
+class EstimateCallbackRequest(models.Model):
+    estimate = models.ForeignKey(
+        Estimate,
+        on_delete=models.CASCADE,
+        related_name="callback_requests",
+    )
+    customer_name = models.CharField(max_length=150, blank=True, default="")
+    phone = models.CharField(max_length=20, blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    requested_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-requested_at"]
+
+    def __str__(self):
+        return f"Callback for {self.estimate.estimate_number}"

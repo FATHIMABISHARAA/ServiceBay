@@ -92,8 +92,7 @@ function SignaturePad({ onChange, disabled = false }) {
           onPointerMove={draw}
           onPointerUp={stopDrawing}
           onPointerCancel={stopDrawing}
-          className={`h-44 w-full touch-none ${
-            disabled ? 'cursor-not-allowed opacity-50' : 'cursor-crosshair'
+          className={`block h-auto max-h-44 w-full touch-none ${            disabled ? 'cursor-not-allowed opacity-50' : 'cursor-crosshair'
           }`}
         />
       </div>

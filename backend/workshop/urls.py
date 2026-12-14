@@ -57,6 +57,11 @@ from .views import (
     JobWorkItemDetailView,
     ConsentRequestCreateView,
     PublicConsentRequestDetailView,
+    TechnicianJobCardListView,
+    TechnicianFindingCreateView,
+    TechnicianFindingReviewView,
+    AdvisorReviewTechnicianFindingView,
+    
 
 
 )
@@ -372,5 +377,25 @@ urlpatterns = [
     PublicConsentRequestDetailView.as_view(),
     name="public-consent-detail",
 ),
-
+        # Technician endpoints
+    path(
+        "technician/job-cards/",
+        TechnicianJobCardListView.as_view(),
+        name="technician-job-card-list",
+    ),
+    path(
+        "technician/job-cards/<int:job_card_id>/findings/",
+        TechnicianFindingCreateView.as_view(),
+        name="technician-finding-create",
+    ),
+        path(
+        "job-cards/<int:job_card_id>/work-items/<int:item_id>/review/",
+        TechnicianFindingReviewView.as_view(),
+        name="technician-finding-review",
+    ),
+        path(
+        "job-cards/<int:job_card_id>/work-items/<int:item_id>/review/",
+        AdvisorReviewTechnicianFindingView.as_view(),
+        name="review-technician-finding",
+    ),
 ]

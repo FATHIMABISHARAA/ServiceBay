@@ -25,13 +25,15 @@ from .models import (
     JobPartItem,
     ConsentLog,
     Estimate,
+    EstimateAdvisedItem,
     EstimateComplaint,
-
     EstimateItem,
-    
-
+    ServicePartKit,
+    WorkshopSettings,
 )
 from django.db import transaction
+from django.db.models import Sum
+from decimal import Decimal
 
 class WorkshopSettingsSerializer(serializers.ModelSerializer):
 
@@ -43,6 +45,15 @@ class WorkshopSettingsSerializer(serializers.ModelSerializer):
             "phone",
             "email",
             "address",
+            "logo",
+            "gstin",
+            "job_number_prefix",
+            "estimate_number_prefix",
+            "estimate_validity_days",
+            "terms_text",
+            "auto_approval_enabled",
+            "auto_approval_threshold",
+            "primary_colour",
             "opening_time",
             "closing_time",
             "financial_year",
@@ -106,11 +117,15 @@ class CustomerSerializer(serializers.ModelSerializer):
 
         fields = [
             "id",
+            "code",
             "name",
             "phone",
+            "whatsapp_number",
             "alternate_phone",
             "email",
             "address",
+            "gstin",
+            "customer_type",
             "is_active",
             "created_at",
             "updated_at",
@@ -118,6 +133,7 @@ class CustomerSerializer(serializers.ModelSerializer):
 
         read_only_fields = [
             "id",
+            "code",
             "created_at",
             "updated_at",
         ]
@@ -150,6 +166,11 @@ class VehicleSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    vehicle_segment_display = serializers.CharField(
+        source="vehicle_model.get_vehicle_segment_display",
+        read_only=True,
+    )
+
     class Meta:
         model = Vehicle
 
@@ -162,7 +183,16 @@ class VehicleSerializer(serializers.ModelSerializer):
             "vehicle_model_name",
             "make_name",
             "vehicle_segment",
+            "vehicle_segment_display",
             "registration_number",
+            "variant",
+            "year",
+            "fuel_type",
+            "transmission",
+            "chassis_number",
+            "engine_number",
+            "current_odometer",
+            "colour",
             "is_active",
             "created_at",
             "updated_at",
@@ -175,9 +205,48 @@ class VehicleSerializer(serializers.ModelSerializer):
             "vehicle_model_name",
             "make_name",
             "vehicle_segment",
+            "vehicle_segment_display",
             "created_at",
             "updated_at",
         ]
+
+    def validate_registration_number(self, value):
+        normalized = value.upper().replace(" ", "").replace("-", "").strip()
+        if not normalized:
+            raise serializers.ValidationError("Registration number is required.")
+        return normalized
+
+    def validate(self, attrs):
+        if "registration_number" in attrs:
+            normalized = attrs["registration_number"]
+            qs = Vehicle.objects.filter(
+                registration_number=normalized,
+                is_deleted=False,
+            ).select_related("customer")
+            if self.instance:
+                qs = qs.exclude(pk=self.instance.pk)
+            existing = qs.first()
+            if existing:
+                raise serializers.ValidationError({
+                    "registration_number": (
+                        f"Vehicle {normalized} is already registered to "
+                        f"{existing.customer.name} ({existing.customer.phone})."
+                    ),
+                    "existing_vehicle_id": existing.id,
+                    "existing_customer_id": existing.customer_id,
+                    "existing_customer_name": existing.customer.name,
+                })
+
+        if self.instance and "customer" in attrs:
+            new_customer = attrs["customer"]
+            if new_customer.id != self.instance.customer_id:
+                request = self.context.get("request")
+                user = request.user if request else None
+                if not user or (not user.is_superuser and user.role != "ADMIN"):
+                    raise serializers.ValidationError({
+                        "customer": "Only an Administrator can transfer a vehicle to another customer."
+                    })
+        return attrs
 class ServiceCategorySerializer(serializers.ModelSerializer):
 
     class Meta:
@@ -468,6 +537,7 @@ class ComplaintItemSerializer(serializers.ModelSerializer):
             "category_name",
             "name",
             "malayalam_name",
+            "sort_order",
             "is_active",
             "created_at",
             "updated_at",
@@ -533,6 +603,11 @@ class ServicePartKitSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    vehicle_segment_display = serializers.CharField(
+        source="get_vehicle_segment_display",
+        read_only=True,
+    )
+
     class Meta:
         model = ServicePartKit
         fields = [
@@ -544,6 +619,8 @@ class ServicePartKitSerializer(serializers.ModelSerializer):
             "part_code",
             "quantity",
             "is_optional",
+            "vehicle_segment",
+            "vehicle_segment_display",
             "is_active",
             "created_at",
             "updated_at",
@@ -567,6 +644,11 @@ class ServicePartKitSerializer(serializers.ModelSerializer):
             getattr(self.instance, "part", None),
         )
 
+        vehicle_segment = attrs.get(
+            "vehicle_segment",
+            getattr(self.instance, "vehicle_segment", ""),
+        ) or ""
+
         if service_item and not service_item.is_active:
             raise serializers.ValidationError(
                 {"service_item": "Selected service item is inactive."}
@@ -582,6 +664,7 @@ class ServicePartKitSerializer(serializers.ModelSerializer):
             existing_kits = ServicePartKit.objects.filter(
                 service_item=service_item,
                 part=part,
+                vehicle_segment=vehicle_segment,
                 is_deleted=False,
             )
 
@@ -595,7 +678,7 @@ class ServicePartKitSerializer(serializers.ModelSerializer):
                     {
                         "part": (
                             "This part is already added "
-                            "to the selected service item."
+                            "to the selected service item for this segment."
                         )
                     }
                 )
@@ -609,7 +692,13 @@ class ServicePackageSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "code",
             "description",
+            "applicable_segment",
+            "fuel_type",
+            "odometer_from",
+            "odometer_to",
+            "is_free_service",
             "is_active",
             "created_at",
             "updated_at",
@@ -657,6 +746,8 @@ class ServicePackageItemSerializer(serializers.ModelSerializer):
             "service_item",
             "service_item_name",
             "quantity",
+            "is_pre_ticked",
+            "sort_order",
             "is_active",
             "created_at",
             "updated_at",
@@ -770,6 +861,11 @@ class JobCardSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    customer_whatsapp = serializers.CharField(
+        source="customer.whatsapp_number",
+        read_only=True,
+    )
+
     vehicle_registration = serializers.CharField(
         source="vehicle.registration_number",
         read_only=True,
@@ -789,6 +885,130 @@ class JobCardSerializer(serializers.ModelSerializer):
         source="vehicle.vehicle_model.vehicle_segment",
         read_only=True,
     )
+
+    vehicle_fuel_type = serializers.CharField(
+        source="vehicle.fuel_type",
+        read_only=True,
+    )
+
+    advisor_name = serializers.SerializerMethodField()
+    pending_count = serializers.SerializerMethodField()
+    pending_total = serializers.SerializerMethodField()
+    suggested_services = serializers.SerializerMethodField()
+    suggested_packages = serializers.SerializerMethodField()
+
+    def get_advisor_name(self, obj):
+        user = obj.advisor or obj.created_by
+        if not user:
+            return ""
+        full = f"{user.first_name} {user.last_name}".strip()
+        return full or user.username
+
+    def get_pending_count(self, obj):
+        work_pending = obj.work_items.filter(
+            consent_status=JobWorkItem.ConsentStatus.PENDING
+        ).count()
+        part_pending = obj.part_items.filter(
+            consent_status=JobPartItem.ConsentStatus.PENDING,
+            is_selected=True,
+        ).count()
+        return work_pending + part_pending
+
+    def get_pending_total(self, obj):
+        from .services import calculate_line_amounts
+        total = Decimal("0.00")
+        for w in obj.work_items.filter(consent_status=JobWorkItem.ConsentStatus.PENDING):
+            total += calculate_line_amounts(
+                w.quantity, w.labour_rate, w.discount_amount, w.tax_percentage
+            )[4]
+        for p in obj.part_items.filter(
+            consent_status=JobPartItem.ConsentStatus.PENDING,
+            is_selected=True,
+        ):
+            total += calculate_line_amounts(
+                p.quantity, p.unit_price, p.discount_amount, p.tax_percentage
+            )[4]
+        return str(total)
+
+    def get_suggested_services(self, obj):
+        complaint_ids = list(
+            obj.complaints.filter(complaint_item__isnull=False).values_list(
+                "complaint_item_id", flat=True
+            )
+        )
+        if not complaint_ids:
+            return []
+        existing_service_ids = set(
+            obj.work_items.filter(service_item__isnull=False).values_list(
+                "service_item_id", flat=True
+            )
+        )
+        segment = obj.vehicle.vehicle_model.vehicle_segment
+        maps = (
+            ComplaintServiceMap.objects.filter(
+                complaint_item_id__in=complaint_ids,
+                mapping_type=ComplaintServiceMap.MappingType.SUGGEST,
+                is_active=True,
+                is_deleted=False,
+                service_item__is_active=True,
+                service_item__is_deleted=False,
+            )
+            .select_related("service_item", "complaint_item")
+            .order_by("service_item__name")
+        )
+        seen = set()
+        results = []
+        for m in maps:
+            if m.service_item_id in seen or m.service_item_id in existing_service_ids:
+                continue
+            seen.add(m.service_item_id)
+            price = ServiceItemPrice.objects.filter(
+                service_item=m.service_item,
+                vehicle_segment=segment,
+                is_deleted=False,
+            ).first()
+
+            if not price:
+                continue
+
+            results.append({
+                "service_item_id": m.service_item_id,
+                "name": m.service_item.name,
+                "malayalam_name": m.service_item.malayalam_name,
+                "complaint_name": m.complaint_item.name,
+                "labour_rate": str(price.labour_rate) if price else None,
+            })
+        return results
+
+    def get_suggested_packages(self, obj):
+        odo = obj.odometer_reading
+        segment = obj.vehicle.vehicle_model.vehicle_segment
+        fuel = obj.vehicle.fuel_type or ""
+        pkgs = ServicePackage.objects.filter(
+            is_active=True,
+            is_deleted=False,
+        )
+        matches = []
+        for pkg in pkgs:
+            if pkg.odometer_from is not None and odo < pkg.odometer_from:
+                continue
+            if pkg.odometer_to is not None and odo > pkg.odometer_to:
+                continue
+            if pkg.applicable_segment and pkg.applicable_segment != segment:
+                continue
+            if pkg.fuel_type and fuel and pkg.fuel_type != fuel:
+                continue
+            if pkg.odometer_from is None and pkg.odometer_to is None:
+                continue
+            matches.append({
+                "id": pkg.id,
+                "name": pkg.name,
+                "code": pkg.code,
+                "odometer_from": pkg.odometer_from,
+                "odometer_to": pkg.odometer_to,
+                "is_free_service": pkg.is_free_service,
+            })
+        return matches
 
     def validate_complaint_entries(self, entries):
         complaint_ids = [
@@ -834,7 +1054,7 @@ class JobCardSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         created_by = request.user if request else None
 
-        for entry in complaint_entries:
+        for idx, entry in enumerate(complaint_entries):
             complaint_item_id = entry.get("complaint_item")
 
             if complaint_item_id:
@@ -852,6 +1072,7 @@ class JobCardSerializer(serializers.ModelSerializer):
                     complaint_name=complaint_item.name,
                     malayalam_name=complaint_item.malayalam_name,
                     is_custom=False,
+                    sort_order=idx,
                     created_by=created_by,
                 )
 
@@ -862,8 +1083,71 @@ class JobCardSerializer(serializers.ModelSerializer):
                     complaint_name=entry["custom_text"].strip(),
                     malayalam_name="",
                     is_custom=True,
+                    sort_order=idx,
                     created_by=created_by,
                 )
+
+        # Auto-add mapped services for selected master complaints (COMP-6).
+        selected_complaint_ids = [
+            entry["complaint_item"]
+            for entry in complaint_entries
+            if entry.get("complaint_item")
+        ]
+        if selected_complaint_ids:
+            from .services import (
+                attach_service_part_kit,
+                calculate_line_amounts,
+                maybe_auto_approve_item,
+                recalculate_job_card_totals,
+            )
+
+            segment = job_card.vehicle.vehicle_model.vehicle_segment
+            auto_maps = (
+                ComplaintServiceMap.objects.filter(
+                    complaint_item_id__in=selected_complaint_ids,
+                    mapping_type=ComplaintServiceMap.MappingType.AUTO_ADD,
+                    is_active=True,
+                    is_deleted=False,
+                    service_item__is_active=True,
+                    service_item__is_deleted=False,
+                )
+                .select_related("service_item")
+                .order_by("id")
+            )
+            seen_service_ids = set()
+            for mapping in auto_maps:
+                if mapping.service_item_id in seen_service_ids:
+                    continue
+                price = ServiceItemPrice.objects.filter(
+                    service_item=mapping.service_item,
+                    vehicle_segment=segment,
+                    is_deleted=False,
+                ).first()
+                if not price:
+                    continue
+                seen_service_ids.add(mapping.service_item_id)
+                _, _, _, _, line_total = calculate_line_amounts(
+                    Decimal("1.00"),
+                    price.labour_rate,
+                    Decimal("0.00"),
+                    mapping.service_item.tax_percentage,
+                )
+                work_item = JobWorkItem.objects.create(
+                    job_card=job_card,
+                    service_item=mapping.service_item,
+                    source=JobWorkItem.Source.COMPLAINT,
+                    quantity=Decimal("1.00"),
+                    labour_rate=price.labour_rate,
+                    discount_percentage=Decimal("0.00"),
+                    discount_amount=Decimal("0.00"),
+                    tax_percentage=mapping.service_item.tax_percentage,
+                    line_total=line_total,
+                    added_by=created_by,
+                    round_number=1,
+                )
+                attach_service_part_kit(job_card, work_item, segment)
+                maybe_auto_approve_item(job_card, work_item, "work", created_by)
+            recalculate_job_card_totals(job_card)
 
         return job_card
 
@@ -878,12 +1162,14 @@ class JobCardSerializer(serializers.ModelSerializer):
             "customer",
             "customer_name",
             "customer_phone",
+            "customer_whatsapp",
 
             "vehicle",
             "vehicle_registration",
             "vehicle_model_name",
             "make_name",
             "vehicle_segment",
+            "vehicle_fuel_type",
             "odometer_reading",
             "fuel_level_percent",
             "accessory_checklist",
@@ -891,7 +1177,19 @@ class JobCardSerializer(serializers.ModelSerializer):
             "received_at",
             "expected_delivery_at",
             "status",
+            "advisor",
+            "advisor_name",
             "advisor_notes",
+            "discount_percentage",
+            "discount_amount",
+            "subtotal",
+            "tax_amount",
+            "grand_total",
+            "public_token",
+            "pending_count",
+            "pending_total",
+            "suggested_services",
+            "suggested_packages",
             "complaints",
             "complaint_entries",
             "created_by",
@@ -904,13 +1202,25 @@ class JobCardSerializer(serializers.ModelSerializer):
             "job_card_number",
             "customer_name",
             "customer_phone",
+            "customer_whatsapp",
 
             "vehicle_registration",
             "vehicle_model_name",
             "make_name",
             "vehicle_segment",
+            "vehicle_fuel_type",
             "received_at",
             "status",
+            "advisor",
+            "advisor_name",
+            "subtotal",
+            "tax_amount",
+            "grand_total",
+            "public_token",
+            "pending_count",
+            "pending_total",
+            "suggested_services",
+            "suggested_packages",
             "created_by",
             "created_at",
             "updated_at",
@@ -1015,15 +1325,47 @@ class JobPhotoSerializer(serializers.ModelSerializer):
 
 class JobWorkItemSerializer(serializers.ModelSerializer):
 
-    service_item_name = serializers.CharField(
-        source="service_item.name",
-        read_only=True,
+    service_item = serializers.PrimaryKeyRelatedField(
+        queryset=ServiceItem.objects.all(),
+        required=False,
+        allow_null=True,
     )
 
-    service_item_code = serializers.CharField(
-        source="service_item.code",
-        read_only=True,
+    service_item_name = serializers.SerializerMethodField()
+    service_item_code = serializers.SerializerMethodField()
+    malayalam_name = serializers.SerializerMethodField()
+    service_category_name = serializers.SerializerMethodField()
+    attached_parts_count = serializers.SerializerMethodField()
+    added_by_name = serializers.SerializerMethodField()
+    labour_rate = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0.00"),
     )
+
+    def get_service_item_name(self, obj):
+        return obj.service_item.name if obj.service_item_id else obj.custom_label
+
+    def get_service_item_code(self, obj):
+        return obj.service_item.code if obj.service_item_id else "CUSTOM"
+
+    def get_malayalam_name(self, obj):
+        return obj.service_item.malayalam_name if obj.service_item_id else ""
+
+    def get_service_category_name(self, obj):
+        if obj.service_item_id and obj.service_item.category_id:
+            return obj.service_item.category.name
+        return "Custom Work"
+
+    def get_attached_parts_count(self, obj):
+        return obj.part_items.filter(is_selected=True).count()
+
+    def get_added_by_name(self, obj):
+        if not obj.added_by:
+            return ""
+        full = f"{obj.added_by.first_name} {obj.added_by.last_name}".strip()
+        return full or obj.added_by.username
 
     class Meta:
         model = JobWorkItem
@@ -1032,13 +1374,24 @@ class JobWorkItemSerializer(serializers.ModelSerializer):
             "id",
             "job_card",
             "service_item",
+            "custom_label",
+            "source",
             "service_item_name",
             "service_item_code",
+            "malayalam_name",
+            "service_category_name",
+            "attached_parts_count",
             "quantity",
             "labour_rate",
+            "discount_percentage",
             "discount_amount",
             "tax_percentage",
+            "line_total",
             "consent_status",
+            "added_by",
+            "added_by_name",
+            "sort_order",
+            "round_number",
             "created_at",
             "updated_at",
         ]
@@ -1046,20 +1399,36 @@ class JobWorkItemSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "job_card",
-            "labour_rate",
             "tax_percentage",
+            "line_total",
             "consent_status",
+            "added_by",
+            "round_number",
             "created_at",
             "updated_at",
         ]
 
     def validate_service_item(self, value):
+        if value is None:
+            return value
         if not value.is_active or value.is_deleted:
             raise serializers.ValidationError(
                 "Selected service item is inactive or deleted."
             )
 
         return value
+
+    def validate(self, attrs):
+        if self.instance is None:
+            service_item = attrs.get("service_item")
+            custom_label = (attrs.get("custom_label") or "").strip()
+            if not service_item and not custom_label:
+                raise serializers.ValidationError(
+                    "Select a service item or enter a custom work description."
+                )
+            if custom_label:
+                attrs["custom_label"] = custom_label
+        return attrs
 
 
 class JobPartItemSerializer(serializers.ModelSerializer):
@@ -1073,6 +1442,12 @@ class JobPartItemSerializer(serializers.ModelSerializer):
         source="part.code",
         read_only=True,
     )
+
+    unit_of_measure = serializers.CharField(
+        source="part.unit_of_measure",
+        read_only=True,
+    )
+
     work_item = serializers.PrimaryKeyRelatedField(
         queryset=JobWorkItem.objects.all(),
         required=False,
@@ -1089,10 +1464,14 @@ class JobPartItemSerializer(serializers.ModelSerializer):
             "work_item",
             "part_name",
             "part_code",
+            "unit_of_measure",
             "quantity",
             "unit_price",
+            "is_selected",
+            "discount_percentage",
             "discount_amount",
             "tax_percentage",
+            "line_total",
             "consent_status",
             "created_at",
             "updated_at",
@@ -1103,6 +1482,7 @@ class JobPartItemSerializer(serializers.ModelSerializer):
             "job_card",
             "unit_price",
             "tax_percentage",
+            "line_total",
             "consent_status",
             "created_at",
             "updated_at",
@@ -1182,11 +1562,49 @@ class EstimateItemSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class EstimateAdvisedItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EstimateAdvisedItem
+        fields = [
+            "id",
+            "item_type",
+            "description",
+            "quantity",
+            "consent_status",
+        ]
+        read_only_fields = fields
+
+
 class EstimateSerializer(serializers.ModelSerializer):
     items = EstimateItemSerializer(many=True, read_only=True)
     complaints = EstimateComplaintSerializer(many=True, read_only=True)
+    advised_items = EstimateAdvisedItemSerializer(many=True, read_only=True)
     job_card_number = serializers.CharField(
         source="job_card.job_card_number",
+        read_only=True,
+    )
+    customer_name = serializers.CharField(
+        source="job_card.customer.name",
+        read_only=True,
+    )
+    customer_phone = serializers.CharField(
+        source="job_card.customer.phone",
+        read_only=True,
+    )
+    customer_whatsapp = serializers.CharField(
+        source="job_card.customer.whatsapp_number",
+        read_only=True,
+    )
+    vehicle_registration = serializers.CharField(
+        source="job_card.vehicle.registration_number",
+        read_only=True,
+    )
+    vehicle_model_name = serializers.CharField(
+        source="job_card.vehicle.vehicle_model.name",
+        read_only=True,
+    )
+    make_name = serializers.CharField(
+        source="job_card.vehicle.vehicle_model.make.name",
         read_only=True,
     )
 
@@ -1216,8 +1634,17 @@ class EstimateSerializer(serializers.ModelSerializer):
             "version",
             "job_card",
             "job_card_number",
+            "customer_name",
+            "customer_phone",
+            "customer_whatsapp",
+            "vehicle_registration",
+            "make_name",
+            "vehicle_model_name",
             "public_token",
             "status",
+            "superseded",
+            "valid_until",
+            "terms_text",
             "subtotal",
             "discount_total",
             "tax_total",
@@ -1227,6 +1654,7 @@ class EstimateSerializer(serializers.ModelSerializer):
             "updated_at",
             "items",
             "complaints",
+            "advised_items",
             "customer_decision",
             "customer_notes",
             "customer_decision_recorded_at",
@@ -1238,10 +1666,32 @@ class EstimateSerializer(serializers.ModelSerializer):
 class PublicEstimateSerializer(serializers.ModelSerializer):
     items = EstimateItemSerializer(many=True, read_only=True)
     complaints = EstimateComplaintSerializer(many=True, read_only=True)
+    advised_items = EstimateAdvisedItemSerializer(many=True, read_only=True)
     job_card_number = serializers.CharField(
         source="job_card.job_card_number",
         read_only=True,
     )
+    odometer_reading = serializers.IntegerField(
+        source="job_card.odometer_reading",
+        read_only=True,
+    )
+    customer_name = serializers.CharField(
+        source="job_card.customer.name",
+        read_only=True,
+    )
+    vehicle_registration = serializers.CharField(
+        source="job_card.vehicle.registration_number",
+        read_only=True,
+    )
+    vehicle_make = serializers.CharField(
+        source="job_card.vehicle.vehicle_model.make.name",
+        read_only=True,
+    )
+    vehicle_model = serializers.CharField(
+        source="job_card.vehicle.vehicle_model.name",
+        read_only=True,
+    )
+    workshop = serializers.SerializerMethodField()
 
     customer_decision = serializers.CharField(
         source="customer_decision.decision",
@@ -1261,23 +1711,231 @@ class PublicEstimateSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
 
+    def get_workshop(self, obj):
+        ws = WorkshopSettings.objects.first()
+        if not ws:
+            return {"workshop_name": "ServiceBay Workshop"}
+        request = self.context.get("request")
+        logo_url = None
+        if ws.logo and request:
+            try:
+                logo_url = request.build_absolute_uri(ws.logo.url)
+            except Exception:
+                logo_url = None
+        return {
+            "workshop_name": ws.workshop_name,
+            "phone": ws.phone,
+            "email": ws.email,
+            "address": ws.address,
+            "gstin": ws.gstin,
+            "primary_colour": ws.primary_colour,
+            "logo": logo_url,
+        }
+
     class Meta:
         model = Estimate
         fields = [
             "estimate_number",
+            "version",
             "job_card_number",
+            "odometer_reading",
+            "customer_name",
+            "vehicle_registration",
+            "vehicle_make",
+            "vehicle_model",
+            "workshop",
             "status",
+            "valid_until",
+            "terms_text",
             "subtotal",
             "discount_total",
             "tax_total",
             "grand_total",
             "created_at",
-
             "items",
             "complaints",
+            "advised_items",
             "customer_decision",
             "customer_notes",
             "customer_decision_recorded_at",
         ]
 
         read_only_fields = fields
+
+
+class ConsentLogSerializer(serializers.ModelSerializer):
+    recorded_by_username = serializers.CharField(
+        source="recorded_by.username",
+        read_only=True,
+        allow_null=True,
+    )
+    item_label = serializers.SerializerMethodField()
+
+    def get_item_label(self, obj):
+        if obj.work_item_id:
+            return obj.work_item.display_name
+        if obj.part_item_id:
+            return obj.part_item.part.name
+        return ""
+
+    class Meta:
+        model = ConsentLog
+        fields = [
+            "id",
+            "item_type",
+            "item_label",
+            "event_type",
+            "decision",
+            "consent_channel",
+            "consenting_person",
+            "customer_ip",
+            "consent_round",
+            "quantity",
+            "notes",
+            "recorded_by_username",
+            "recorded_at",
+        ]
+        read_only_fields = fields
+
+
+class TechnicianServiceItemSerializer(serializers.ModelSerializer):
+    """Strict price-free catalog serializer for Technician users (AUTH-3, CG-15)."""
+
+    category_name = serializers.CharField(source="category.name", read_only=True)
+
+    class Meta:
+        model = ServiceItem
+        fields = [
+            "id",
+            "category",
+            "category_name",
+            "code",
+            "name",
+            "malayalam_name",
+            "requires_parts",
+            "is_common",
+            "sort_order",
+        ]
+        read_only_fields = fields
+
+
+class TechnicianWorkItemSerializer(serializers.ModelSerializer):
+    """Strict price-free work item serializer for Technician users (AUTH-3, CG-15)."""
+
+    service_item_name = serializers.SerializerMethodField()
+    service_item_code = serializers.SerializerMethodField()
+    service_category_name = serializers.SerializerMethodField()
+    added_by_name = serializers.SerializerMethodField()
+
+    def get_service_item_name(self, obj):
+        return obj.service_item.name if obj.service_item_id else obj.custom_label
+
+    def get_service_item_code(self, obj):
+        return obj.service_item.code if obj.service_item_id else "CUSTOM"
+
+    def get_service_category_name(self, obj):
+        if obj.service_item_id and obj.service_item.category_id:
+            return obj.service_item.category.name
+        return "Custom Finding"
+
+    def get_added_by_name(self, obj):
+        if not obj.added_by:
+            return ""
+        full = f"{obj.added_by.first_name} {obj.added_by.last_name}".strip()
+        return full or obj.added_by.username
+
+    class Meta:
+        model = JobWorkItem
+        fields = [
+            "id",
+            "service_item",
+            "custom_label",
+            "source",
+            "service_item_name",
+            "service_item_code",
+            "service_category_name",
+            "quantity",
+            "consent_status",
+            "added_by_name",
+            "round_number",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class TechnicianJobCardSerializer(serializers.ModelSerializer):
+    """Strict price-free job card serializer for Technician users (AUTH-3, CG-15)."""
+
+    vehicle_registration = serializers.CharField(
+        source="vehicle.registration_number",
+        read_only=True,
+    )
+    vehicle_model_name = serializers.CharField(
+        source="vehicle.vehicle_model.name",
+        read_only=True,
+    )
+    make_name = serializers.CharField(
+        source="vehicle.vehicle_model.make.name",
+        read_only=True,
+    )
+    vehicle_segment = serializers.CharField(
+        source="vehicle.vehicle_model.vehicle_segment",
+        read_only=True,
+    )
+    complaints = JobComplaintSerializer(many=True, read_only=True)
+    work_items = TechnicianWorkItemSerializer(many=True, read_only=True)
+    photos = JobPhotoSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = JobCard
+        fields = [
+            "id",
+            "job_card_number",
+            "vehicle_registration",
+            "make_name",
+            "vehicle_model_name",
+            "vehicle_segment",
+            "odometer_reading",
+            "fuel_level_percent",
+            "status",
+            "received_at",
+            "expected_delivery_at",
+            "complaints",
+            "work_items",
+            "photos",
+        ]
+        read_only_fields = fields
+
+class TechnicianFindingSerializer(serializers.ModelSerializer):
+    """Safe input/output serializer for technician findings."""
+
+    description = serializers.CharField(
+        source="custom_label",
+        min_length=5,
+        max_length=200,
+        trim_whitespace=True,
+    )
+    added_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = JobWorkItem
+        fields = [
+            "id",
+            "description",
+            "added_by_name",
+            "created_at",
+        ]
+        read_only_fields = [
+            "id",
+            "added_by_name",
+            "created_at",
+        ]
+
+    def get_added_by_name(self, obj):
+        if not obj.added_by:
+            return ""
+        full_name = (
+            f"{obj.added_by.first_name} {obj.added_by.last_name}"
+        ).strip()
+        return full_name or obj.added_by.username
+

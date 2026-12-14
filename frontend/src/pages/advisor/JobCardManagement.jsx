@@ -27,11 +27,16 @@ const initialForm = {
   odometer_reading: '',
   fuel_level_percent: 0,
   accessory_checklist: {
+    stereo: false,
+    speakers: false,
     spare_wheel: false,
     jack: false,
     tool_kit: false,
-    first_aid_kit: false,
     floor_mats: false,
+    mirrors: false,
+    wheel_caps: false,
+    documents: false,
+    first_aid_kit: false,
   },
     expected_delivery_at: '',
     advisor_notes: '',
@@ -44,6 +49,76 @@ const initialPhotos = {
   REAR: null,
   LEFT: null,
   RIGHT: null,
+}
+const compressVehiclePhoto = (file) => {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type.startsWith('image/')) {
+      reject(new Error('Please select a valid image file.'))
+      return
+    }
+
+    const sourceUrl = URL.createObjectURL(file)
+    const image = new Image()
+
+    image.onload = () => {
+      try {
+        const maxDimension = 1600
+        const scale = Math.min(
+          1,
+          maxDimension / Math.max(image.width, image.height)
+        )
+
+        const width = Math.round(image.width * scale)
+        const height = Math.round(image.height * scale)
+
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+
+        const context = canvas.getContext('2d')
+
+        if (!context) {
+          throw new Error('Unable to process this image.')
+        }
+
+        context.drawImage(image, 0, 0, width, height)
+
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(sourceUrl)
+
+            if (!blob) {
+              reject(new Error('Image compression failed.'))
+              return
+            }
+
+            const compressedFile = new File(
+              [blob],
+              `${file.name.replace(/\.[^.]+$/, '')}.jpg`,
+              {
+                type: 'image/jpeg',
+                lastModified: Date.now(),
+              }
+            )
+
+            resolve(compressedFile)
+          },
+          'image/jpeg',
+          0.82
+        )
+      } catch (error) {
+        URL.revokeObjectURL(sourceUrl)
+        reject(error)
+      }
+    }
+
+    image.onerror = () => {
+      URL.revokeObjectURL(sourceUrl)
+      reject(new Error('Unable to read this image. Please select another photo.'))
+    }
+
+    image.src = sourceUrl
+  })
 }
 
 function JobCardManagement() {
@@ -66,6 +141,7 @@ function JobCardManagement() {
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [compressingPhotos, setCompressingPhotos] = useState({})
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [signatureData, setSignatureData] = useState('')
@@ -79,7 +155,7 @@ function JobCardManagement() {
 
   const fetchData = useCallback(async () => {
     try {
-            const [
+      const [
         customerRes,
         vehicleRes,
         jobCardRes,
@@ -93,20 +169,30 @@ function JobCardManagement() {
         api.get('/workshop/complaint-items/'),
       ])
 
-      setCustomers(customerRes.data.results || customerRes.data)
-      setVehicles(vehicleRes.data.results || vehicleRes.data)
-      setJobCards(jobCardRes.data.results || jobCardRes.data)
+      const getResults = (response) => {
+        const data = response?.data
+
+        if (Array.isArray(data)) return data
+        if (Array.isArray(data?.results)) return data.results
+
+        throw new Error('Unexpected API response format.')
+      }
+
+      setCustomers(getResults(customerRes))
+      setVehicles(getResults(vehicleRes))
+      setJobCards(getResults(jobCardRes))
 
       setComplaintCategories(
-        (categoryRes.data.results || categoryRes.data)
-          .filter((category) => category.is_active && !category.is_deleted)
+        getResults(categoryRes).filter(
+          (category) => category.is_active && !category.is_deleted
+        )
       )
 
       setComplaintItems(
-        (complaintRes.data.results || complaintRes.data)
-          .filter((item) => item.is_active && !item.is_deleted)
+        getResults(complaintRes).filter(
+          (item) => item.is_active && !item.is_deleted
+        )
       )
-
     } catch (err) {
       console.error(
         'Fetch job card data failed:',
@@ -211,6 +297,21 @@ function JobCardManagement() {
 
     if (!value) return
 
+    if (value.length > 200) {
+      setError('Custom complaint cannot exceed 200 characters.')
+      return
+    }
+
+    const alreadyExists = form.complaint_entries.some(
+      (entry) =>
+        entry.custom_text?.trim().toLowerCase() === value.toLowerCase()
+    )
+
+    if (alreadyExists) {
+      setError('This custom complaint has already been added.')
+      return
+    }
+
     setForm((previous) => ({
       ...previous,
       complaint_entries: [
@@ -220,75 +321,136 @@ function JobCardManagement() {
     }))
 
     setCustomComplaint('')
+    setError('')
   }
 
   const removeComplaint = (index) => {
     setForm((previous) => ({
       ...previous,
-      complaint_entries: previous.complaint_entries.filter(
+      complaint_entries: (previous.complaint_entries || []).filter(
         (_, itemIndex) => itemIndex !== index
       ),
     }))
   }
-  const handlePhotoChange = (type, file) => {
-    // Revoke the previous preview URL for this photo.
-    const previousUrl = previewUrlsRef.current[type]
+  const handlePhotoChange = async (type, file) => {
+    if (!file) return
 
-    if (previousUrl) {
-      URL.revokeObjectURL(previousUrl)
-      delete previewUrlsRef.current[type]
-    }
-
-    const previewUrl = file ? URL.createObjectURL(file) : null
-
-    if (previewUrl) {
-      previewUrlsRef.current[type] = previewUrl
-    }
-
-    setPhotoFiles((previous) => ({
+    setCompressingPhotos((previous) => ({
       ...previous,
-      [type]: file,
+      [type]: true,
     }))
 
-    setPhotoPreviews((previous) => ({
+    try {
+      setError('Preparing vehicle photo...')
+
+      const compressedFile = await compressVehiclePhoto(file)
+
+      const previousUrl = previewUrlsRef.current[type]
+
+      if (previousUrl) {
+        URL.revokeObjectURL(previousUrl)
+      }
+
+      const previewUrl = URL.createObjectURL(compressedFile)
+
+      previewUrlsRef.current[type] = previewUrl
+
+      setPhotoFiles((previous) => ({
+        ...previous,
+        [type]: compressedFile,
+      }))
+
+      setPhotoPreviews((previous) => ({
+        ...previous,
+        [type]: previewUrl,
+      }))
+
+    setError('')
+  } catch (err) {
+    setError(err.message || 'Unable to process vehicle photo.')
+  } finally {
+    setCompressingPhotos((previous) => ({
       ...previous,
-      [type]: previewUrl,
+      [type]: false,
     }))
   }
-
+}
   // --------------------------------------------------
   // PHOTO UPLOAD
   // --------------------------------------------------
 
   
   const uploadJobPhotos = async (jobCardId) => {
-    for (const item of requiredPhotoTypes) {
-        const file = photoFiles[item.key]
+    // Fetch photos already saved for this job card.
+    const response = await api.get(
+      `/workshop/job-cards/${jobCardId}/photos/`
+    )
 
-        if (!file) {
-        throw new Error(`Please select ${item.label}.`)
-        }
+    const responseData = response.data
 
-        const data = new FormData()
-        data.append('photo', file)
-        data.append('photo_type', item.key)
-        data.append('caption', item.label)
+    const existingPhotos = Array.isArray(responseData)
+      ? responseData
+      : responseData?.results || responseData?.data || []
 
-        try {
-        await api.post(
-            `/workshop/job-cards/${jobCardId}/photos/`,
-            data
+    if (!Array.isArray(existingPhotos)) {
+      throw new Error('Unable to verify existing vehicle photos. Please retry.')
+    }
+
+    const uploadedTypes = new Set(
+      existingPhotos.map((photo) => photo.photo_type)
+    )
+
+    setJobPhotos((previous) => ({
+      ...previous,
+      [jobCardId]: existingPhotos,
+    }))
+
+    // Upload only missing required angles.
+    for (const photoType of requiredPhotoTypes) {
+      if (uploadedTypes.has(photoType.key)) {
+        continue
+      }
+
+      const file = photoFiles[photoType.key]
+
+      if (!(file instanceof File)) {
+        throw new Error(
+          `Please select the missing ${photoType.label} photo.`
         )
-        } catch (error) {
-          throw new Error(
-            `Failed to upload ${item.label}: ${
-              JSON.stringify(error.response?.data || error.message)
-            }`,
-            { cause: error }
-          )
-        }
+      }
+
+      const data = new FormData()
+      data.append('photo', file)
+      data.append('photo_type', photoType.key)
+
+      await api.post(
+        `/workshop/job-cards/${jobCardId}/photos/`,
+        data
+      )
+
+      uploadedTypes.add(photoType.key)
     }
+
+    // Refresh the displayed photos after uploading.
+    const updatedResponse = await api.get(
+      `/workshop/job-cards/${jobCardId}/photos/`
+    )
+
+    const updatedData = updatedResponse.data
+
+    const updatedPhotos = Array.isArray(updatedData)
+      ? updatedData
+      : updatedData?.results || updatedData?.data || []
+
+    if (!Array.isArray(updatedPhotos)) {
+      throw new Error('Unable to refresh vehicle photos. Please retry.')
     }
+
+    setJobPhotos((previous) => ({
+      ...previous,
+      [jobCardId]: updatedPhotos,
+    }))
+  }
 
 
   // --------------------------------------------------
@@ -296,12 +458,21 @@ function JobCardManagement() {
   // --------------------------------------------------
 
   const uploadJobCardSignature = async (jobCardId) => {
+    // Check whether a signature was already uploaded.
+    const response = await api.get(
+      `/workshop/job-cards/${jobCardId}/`
+    )
+
+    if (response.data?.signature) {
+      return
+    }
+
     if (!signatureData) {
       throw new Error('Customer signature is required.')
     }
 
-    const response = await fetch(signatureData)
-    const blob = await response.blob()
+    const imageResponse = await fetch(signatureData)
+    const blob = await imageResponse.blob()
 
     const data = new FormData()
 
@@ -311,24 +482,10 @@ function JobCardManagement() {
       'customer-signature.png'
     )
 
-    try {
-      await api.patch(
-        `/workshop/job-cards/${jobCardId}/`,
-        data
-      )
-    } catch (err) {
-      console.error(
-        'Signature upload failed:',
-        err.response?.data || err
-      )
-
-      throw new Error(
-        `Signature upload failed: ${JSON.stringify(
-          err.response?.data || err.message
-        )}`,
-        { cause: err }
-      )
-    }
+    await api.patch(
+      `/workshop/job-cards/${jobCardId}/`,
+      data
+    )
   }
 
   // --------------------------------------------------
@@ -344,6 +501,7 @@ function JobCardManagement() {
 
     setForm(initialForm)
     setPhotoFiles(initialPhotos)
+    setCompressingPhotos({})
     setPhotoPreviews({})
     setSignatureData('')
     setPendingJobCardId(null)
@@ -365,6 +523,27 @@ function JobCardManagement() {
     setSuccess('')
 
     try {
+       // Validate essential receiving information for new job cards.
+      if (!jobCardId) {
+        if (!form.customer) {
+          throw new Error('Please select a customer.')
+        }
+
+        if (!form.vehicle) {
+          throw new Error('Please select a vehicle.')
+        }
+
+        const odometer = Number(form.odometer_reading)
+
+        if (
+          form.odometer_reading === '' ||
+          !Number.isInteger(odometer) ||
+          odometer < 0
+        ) {
+          throw new Error('Please enter a valid non-negative odometer reading.')
+        }
+      }
+
       // At least one complaint is required for a new job card.
       if (
         !jobCardId &&
@@ -385,9 +564,21 @@ function JobCardManagement() {
         }
       }
 
-      // Signature is required for both new and retry submissions.
-      if (!signatureData) {
+      // Require a signature for new job cards.
+      // For retries, uploadJobCardSignature checks whether
+      // the signature is already saved on the server.
+      if (!jobCardId && !signatureData) {
         throw new Error('Please capture the customer signature.')
+      }
+
+      if (jobCardId && !signatureData) {
+        const existingJobCard = await api.get(
+          `/workshop/job-cards/${jobCardId}/`
+        )
+
+        if (!existingJobCard.data?.signature) {
+          throw new Error('Please capture the customer signature before retrying.')
+        }
       }
 
       // Create the job card only if it does not already exist.
@@ -696,15 +887,20 @@ function JobCardManagement() {
             <label className="mb-3 block text-sm font-medium text-gray-700">
               Vehicle Accessories
             </label>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {[
-                { key: 'spare_wheel', label: 'Spare Wheel' },
-                { key: 'jack', label: 'Jack' },
-                { key: 'tool_kit', label: 'Tool Kit' },
-                { key: 'first_aid_kit', label: 'First Aid Kit' },
-                { key: 'floor_mats', label: 'Floor Mats' },
-              ].map((item) => (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {[
+              
+              { key: 'stereo', label: 'Stereo' },
+              { key: 'speakers', label: 'Speakers' },
+              { key: 'spare_wheel', label: 'Spare Tyre / Wheel' },
+              { key: 'jack', label: 'Jack' },
+              { key: 'tool_kit', label: 'Tool Kit' },
+              { key: 'floor_mats', label: 'Floor Mats' },
+              { key: 'mirrors', label: 'Mirrors' },
+              { key: 'wheel_caps', label: 'Wheel Caps' },
+              { key: 'documents', label: 'Vehicle Documents' },
+              { key: 'first_aid_kit', label: 'First Aid Kit' },
+            ].map((item) => (
                 <label
                   key={item.key}
                   className="flex items-center gap-3 rounded-lg border p-3 text-sm text-gray-700"
@@ -731,6 +927,7 @@ function JobCardManagement() {
                 </label>
               ))}
             </div>
+            
           </div>
 
           {/* EXPECTED DELIVERY */}
@@ -776,15 +973,30 @@ function JobCardManagement() {
                     {item.label} *
                   </label>
 
-                  {photoPreviews[item.key] ? (
-                    <img
-                      src={photoPreviews[item.key]}
-                      alt={item.label}
-                      className="mb-3 h-40 w-full rounded-lg object-cover"
-                    />
+                  {compressingPhotos[item.key] ? (
+                    <div className="mb-3 flex h-40 flex-col items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                      <RefreshCw size={28} className="animate-spin" />
+                      <span className="mt-2 text-sm font-medium">
+                        Processing photo...
+                      </span>
+                    </div>
+                  ) : photoPreviews[item.key] ? (
+                    <div className="relative mb-3">
+                      <img
+                        src={photoPreviews[item.key]}
+                        alt={item.label}
+                        className="h-40 w-full rounded-lg bg-gray-50 object-contain"
+                      />
+                      <span className="absolute bottom-2 right-2 rounded-full bg-green-600 px-2 py-1 text-xs text-white">
+                        Ready
+                      </span>
+                    </div>
                   ) : (
-                    <div className="mb-3 flex h-40 items-center justify-center rounded-lg bg-gray-50 text-gray-400">
+                    <div className="mb-3 flex h-40 flex-col items-center justify-center rounded-lg bg-gray-50 text-gray-400">
                       <Camera size={32} />
+                      <span className="mt-2 text-sm">
+                        Capture or select photo
+                      </span>
                     </div>
                   )}
 
@@ -792,7 +1004,11 @@ function JobCardManagement() {
                     type="file"
                     accept="image/*"
                     capture="environment"
-                    disabled={saving}
+                    disabled={
+                      saving ||
+                      Boolean(pendingJobCardId) ||
+                      Object.values(compressingPhotos).some(Boolean)
+                    }
                     onChange={(e) =>
                       handlePhotoChange(
                         item.key,
@@ -832,7 +1048,8 @@ function JobCardManagement() {
             </div>
 
             <p className="mb-3 text-xs text-gray-500">
-              Ask the customer to sign below to confirm vehicle handover.
+              Customer signature confirms vehicle handover and the receiving details.
+              It does not approve repair work or the estimate.
             </p>
 
             <SignaturePad
@@ -932,11 +1149,16 @@ function JobCardManagement() {
 
               {complaintItems.filter((item) => {
                 const query = complaintSearch.trim().toLowerCase()
+                const category = complaintCategories.find(
+                  (categoryItem) =>
+                    String(categoryItem.id) === String(item.category)
+                )
 
                 return (
                   !query ||
                   item.name?.toLowerCase().includes(query) ||
-                  item.malayalam_name?.toLowerCase().includes(query)
+                  item.malayalam_name?.toLowerCase().includes(query) ||
+                  category?.name?.toLowerCase().includes(query)
                 )
               }).length === 0 && (
                 <p className="py-3 text-center text-sm text-gray-500">
@@ -1004,9 +1226,13 @@ function JobCardManagement() {
                         )
                       : null
 
-                    const label =
-                      selectedItem?.name || entry.custom_text
-
+                    const label = selectedItem
+                      ? `${selectedItem.name}${
+                          selectedItem.malayalam_name
+                            ? ` (${selectedItem.malayalam_name})`
+                            : ''
+                        }`
+                      : entry.custom_text
                     return (
                       <div
                         key={`${entry.complaint_item || 'custom'}-${index}`}
@@ -1061,9 +1287,11 @@ function JobCardManagement() {
           >
             {saving
               ? 'Saving...'
-              : pendingJobCardId
-                ? 'Retry Upload'
-                : 'Create Job Card & Upload Photos'}
+              : Object.values(compressingPhotos).some(Boolean)
+                ? 'Preparing Photos...'
+                : pendingJobCardId
+                  ? 'Retry Upload'
+                  : 'Create Job Card & Upload Photos'}
           </button>
 
         </form>

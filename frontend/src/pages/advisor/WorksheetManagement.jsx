@@ -196,6 +196,36 @@ const WorksheetManagement = () => {
       setSubmitting(false)
     }
   }
+
+  const addSuggestedService = async (serviceItemId, serviceName) => {
+    try {
+      setSubmitting(true)
+      setError('')
+      setSuccess('')
+
+      await api.post(
+        `/workshop/job-cards/${jobCardId}/work-items/`,
+        {
+          service_item: Number(serviceItemId),
+          quantity: '1',
+          discount_amount: '0',
+        }
+      )
+
+      setSuccess(`${serviceName} added successfully.`)
+      await loadData()
+    } catch (err) {
+      setError(
+        JSON.stringify(
+          err.response?.data || 'Unable to add suggested service.'
+        )
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+
   const addWorkItem = async (e) => {
     e.preventDefault()
 
@@ -824,6 +854,63 @@ const WorksheetManagement = () => {
           </>
         )}
       </section>
+
+      {jobCard?.suggested_services?.length > 0 && (
+        <section className="rounded-xl border border-amber-200 bg-amber-50 p-5">
+          <h2 className="text-lg font-semibold text-gray-900">
+            Suggested Services
+          </h2>
+
+          <p className="mt-1 text-sm text-gray-600">
+            Recommendations based on the customer's selected complaints.
+            Choose a service to add it to the worksheet.
+          </p>
+
+          <div className="mt-4 space-y-3">
+            {jobCard.suggested_services.map((service) => (
+              <div
+                key={service.service_item_id}
+                className="flex flex-col justify-between gap-3 rounded-lg border bg-white p-3 sm:flex-row sm:items-center"
+              >
+                <div>
+                  <p className="font-medium text-gray-900">
+                    {service.name}
+                  </p>
+
+                  {service.malayalam_name && (
+                    <p className="text-sm text-gray-500">
+                      {service.malayalam_name}
+                    </p>
+                  )}
+
+                  <p className="mt-1 text-sm text-gray-600">
+                    Suggested for: {service.complaint_name}
+                  </p>
+
+                  <p className="text-sm font-medium text-gray-700">
+                    Labour rate: ₹{service.labour_rate}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    addSuggestedService(
+                      service.service_item_id,
+                      service.name
+                    )
+                  }
+                  disabled={submitting}
+                  className="flex shrink-0 items-center justify-center gap-2 rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Plus size={16} />
+                  Add Service
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="rounded-xl border bg-white p-5">
         <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold">

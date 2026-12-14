@@ -72,6 +72,7 @@ MIDDLEWARE = [
     "accounts.middleware.SingleActiveSessionMiddleware",
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'config.middleware.SecurityHeadersMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -169,6 +170,9 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
+    "DEFAULT_THROTTLE_RATES": {
+        "public_anon": "60/minute",
+    },
 }
 
 SESSION_COOKIE_HTTPONLY = True
