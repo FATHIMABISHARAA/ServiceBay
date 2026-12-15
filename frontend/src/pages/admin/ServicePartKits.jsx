@@ -18,6 +18,7 @@ function ServicePartKits() {
 
   const [serviceItem, setServiceItem] = useState('')
   const [part, setPart] = useState('')
+  const [vehicleSegment, setVehicleSegment] = useState('')
   const [quantity, setQuantity] = useState('1.00')
   const [isOptional, setIsOptional] = useState(false)
   const [isActive, setIsActive] = useState(true)
@@ -87,6 +88,7 @@ function ServicePartKits() {
   const resetForm = () => {
     setServiceItem('')
     setPart('')
+    setVehicleSegment('')
     setQuantity('1.00')
     setIsOptional(false)
     setIsActive(true)
@@ -98,6 +100,7 @@ function ServicePartKits() {
     setEditingKit(kit)
     setServiceItem(String(kit.service_item))
     setPart(String(kit.part))
+    setVehicleSegment(kit.vehicle_segment || '')
     setQuantity(String(kit.quantity))
     setIsOptional(kit.is_optional)
     setIsActive(kit.is_active)
@@ -115,6 +118,7 @@ function ServicePartKits() {
     const payload = {
       service_item: Number(serviceItem),
       part: Number(part),
+      vehicle_segment: vehicleSegment,
       quantity: quantity,
       is_optional: isOptional,
       is_active: isActive,
@@ -288,6 +292,27 @@ function ServicePartKits() {
               </div>
 
               <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Vehicle Segment
+                </label>
+                <select
+                  value={vehicleSegment}
+                  onChange={(e) => setVehicleSegment(e.target.value)}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                >
+                  <option value="">All Vehicle Segments</option>
+                  <option value="HATCHBACK">Hatchback</option>
+                  <option value="SEDAN">Sedan</option>
+                  <option value="SUV">SUV</option>
+                  <option value="MUV">MUV</option>
+                  <option value="COMMERCIAL">Commercial</option>
+                </select>
+                <p className="mt-1 text-xs text-gray-500">
+                  Choose a specific segment or leave as All Vehicle Segments.
+                </p>
+              </div>
+
+              <div>
                 <label className="mb-1 block text-sm font-medium text-slate-700">
                   Quantity *
                 </label>
@@ -354,6 +379,7 @@ function ServicePartKits() {
               <tr>
                 <th className="px-4 py-3">Service Item</th>
                 <th className="px-4 py-3">Part</th>
+                <th className="px-4 py-3 text-left">Vehicle Segment</th>
                 <th className="px-4 py-3">Quantity</th>
                 <th className="px-4 py-3">Type</th>
                 <th className="px-4 py-3">Status</th>
@@ -364,13 +390,13 @@ function ServicePartKits() {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan="6" className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan="7" className="px-4 py-8 text-center text-slate-500">
                     Loading part kits...
                   </td>
                 </tr>
               ) : kits.length === 0 ? (
                 <tr>
-                  <td colSpan="6" className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan="7" className="px-4 py-8 text-center text-slate-500">
                     No service part kits found.
                   </td>
                 </tr>
@@ -383,6 +409,9 @@ function ServicePartKits() {
 
                     <td className="px-4 py-3 text-slate-700">
                       {kit.part_code} - {kit.part_name}
+                    </td>
+                    <td className="px-4 py-3 text-sm text-gray-700">
+                      {kit.vehicle_segment_display || 'All Segments'}
                     </td>
 
                     <td className="px-4 py-3 text-slate-700">

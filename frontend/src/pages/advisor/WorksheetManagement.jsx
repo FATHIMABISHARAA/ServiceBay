@@ -48,6 +48,7 @@ const WorksheetManagement = () => {
   const [consentingPeople, setConsentingPeople] = useState({})
   const [consentLink, setConsentLink] = useState('')
   const [generatingConsentLink, setGeneratingConsentLink] = useState(false)
+  const [reviewSelections, setReviewSelections] = useState({})
 
   
   const loadData = useCallback(async (showLoading = true) => {
@@ -129,7 +130,8 @@ const WorksheetManagement = () => {
       packageItems,
       selectedPackage
     )
-  const applyServicePackage = async (confirmDuplicates = false) => {
+  
+  const applyServicePackage = async () => {
     const selected = servicePackages.find(
       (item) => String(item.id) === String(selectedPackage)
     )
@@ -150,13 +152,9 @@ const WorksheetManagement = () => {
 
     const duplicates = findDuplicatePackageServices()
 
-    if (!confirmDuplicates && duplicates.length > 0) {
+    if (duplicates.length > 0) {
       setDuplicatePackageWarning(duplicates)
-      return
-    }
-
-    if (confirmDuplicates && !duplicatePackageWarning) {
-      setError('Please review the duplicate warning before confirming.')
+      setError('')
       return
     }
 
@@ -180,7 +178,7 @@ const WorksheetManagement = () => {
       setDuplicatePackageWarning(null)
 
       setSuccess(
-        `${selected.name} applied successfully. ${appliedCount} service items added as pending consent.`
+        `${selected.name}: ${appliedCount} service items added to the worksheet.`
       )
 
       await loadData()
@@ -329,46 +327,120 @@ const WorksheetManagement = () => {
       setSubmitting(false)
     }
   }
-  const generateConsentLink = async () => {
-  const confirmed = window.confirm(
-    'Generate a new customer consent link? Any previous active consent link for this job card will be cancelled.'
-  )
+  const toggleOptionalKitPart = async (item) => {
+    const nextSelection = !item.is_selected
 
-  if (!confirmed) return
+    try {
+      setSubmitting(true)
+      setError('')
+      setSuccess('')
 
-  try {
-    setGeneratingConsentLink(true)
-    setError('')
-    setSuccess('')
-    setConsentLink('')
+      await api.patch(
+        `/workshop/job-cards/${jobCardId}/part-items/${item.id}/selection/`,
+        {
+          is_selected: nextSelection,
+        }
+      )
 
-    const response = await api.post(
-      `/workshop/job-cards/${jobCardId}/consent-requests/`
-    )
+      setSuccess(
+        `${item.part_name}: ${
+          nextSelection ? 'included' : 'excluded'
+        } in the worksheet.`
+      )
 
-    const backendUrl = response.data.public_url
-    const token = new URL(backendUrl).pathname.split('/').filter(Boolean).pop()
+      await loadData()
+    } catch (err) {
+      setError(
+        JSON.stringify(
+          err.response?.data ||
+          'Unable to update optional part selection.'
+        )
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
+  const reviewTechnicianFinding = async (itemId) => {
+    const serviceItemId = reviewSelections[itemId]
 
-    if (!token) {
-      throw new Error('Unable to retrieve the customer consent token.')
+    if (!serviceItemId) {
+      setError('Please select a catalogue service for this finding.')
+      return
     }
 
-    const frontendUrl =
-      `${window.location.origin}/public/consent/${token}`
+    try {
+      setSubmitting(true)
+      setError('')
+      setSuccess('')
 
-    setConsentLink(frontendUrl)
-    setSuccess(
-      `Customer consent link generated successfully. ${response.data.pending_items_count} pending item(s) included.`
-    )
-  } catch (err) {
-    setError(
-      err.response?.data?.detail ||
-      JSON.stringify(err.response?.data || err.message || 'Unable to generate consent link.')
-    )
-  } finally {
-    setGeneratingConsentLink(false)
+      await api.post(
+        `/workshop/job-cards/${jobCardId}/work-items/${itemId}/review/`,
+        {
+          service_item_id: Number(serviceItemId),
+        }
+      )
+
+      setSuccess(
+        'Technician finding reviewed and assigned to a catalogue service. Customer consent is still pending.'
+      )
+
+      setReviewSelections((previous) => ({
+        ...previous,
+        [itemId]: '',
+      }))
+
+      await loadData()
+    } catch (err) {
+      setError(
+        JSON.stringify(
+          err.response?.data || 'Unable to review technician finding.'
+        )
+      )
+    } finally {
+      setSubmitting(false)
+    }
   }
-}
+
+  const generateConsentLink = async () => {
+    const confirmed = window.confirm(
+      'Generate a new customer consent link? Any previous active consent link for this job card will be cancelled.'
+    )
+
+    if (!confirmed) return
+
+    try {
+      setGeneratingConsentLink(true)
+      setError('')
+      setSuccess('')
+      setConsentLink('')
+
+      const response = await api.post(
+        `/workshop/job-cards/${jobCardId}/consent-requests/`
+      )
+
+      const backendUrl = response.data.public_url
+      const token = new URL(backendUrl).pathname.split('/').filter(Boolean).pop()
+
+      if (!token) {
+        throw new Error('Unable to retrieve the customer consent token.')
+      }
+
+      const frontendUrl =
+        `${window.location.origin}/public/consent/${token}`
+
+      setConsentLink(frontendUrl)
+      setSuccess(
+        `Customer consent link generated successfully. ${response.data.pending_items_count} pending item(s) included.`
+      )
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+        JSON.stringify(err.response?.data || err.message || 'Unable to generate consent link.')
+      )
+    } finally {
+      setGeneratingConsentLink(false)
+    }
+  }
 
   const copyConsentLink = async () => {
     try {
@@ -542,50 +614,202 @@ const WorksheetManagement = () => {
     </div>
   )
 
-  const renderItem = (item, itemType) => (
-    <div
-      key={item.id}
-      className="rounded-xl border border-gray-200 bg-white p-4"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h4 className="font-semibold text-gray-900">
-            {item.service_item_name || item.part_name}
-          </h4>
+  const renderItem = (item, itemType) => {
+    const isUnreviewedFinding =
+      itemType === 'work' &&
+      item.source === 'ADDITIONAL' &&
+      !item.service_item
 
-          <p className="text-sm text-gray-500">
-            Code: {item.service_item_code || item.part_code || '-'}
-          </p>
+    const reviewableServiceItems = serviceItems.filter((service) =>
+      service.vehicle_prices?.some(
+        (price) =>
+          String(price.vehicle_segment) ===
+          String(jobCard?.vehicle_segment)
+      )
+    )
 
-          <p className="mt-1 text-sm text-gray-600">
-            Quantity: {item.quantity}
-          </p>
+    return (
+      <div
+        key={item.id}
+        className={`rounded-xl border p-4 ${
+          itemType === 'part' &&
+          item.is_optional_kit_part &&
+          !item.is_selected
+            ? 'border-gray-300 bg-gray-50 opacity-75'
+            : 'border-gray-200 bg-white'
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h4 className="font-semibold text-gray-900">
+              {item.service_item_name || item.part_name}
+            </h4>
 
-          <p className="text-sm text-gray-600">
-            Discount: ₹{item.discount_amount}
-          </p>
+            {itemType === 'part' && item.is_kit_part && (
+              <>
+                <span className="mt-2 inline-block rounded-full bg-purple-100 px-2 py-1 text-xs font-medium text-purple-800">
+                  {item.is_optional_kit_part
+                    ? 'Optional Kit Part'
+                    : 'Required Kit Part'}
+                </span>
+
+                {item.is_optional_kit_part && !item.is_selected && (
+                  <span className="mt-2 ml-2 inline-block rounded-full bg-gray-200 px-2 py-1 text-xs font-medium text-gray-700">
+                    Not included in totals
+                  </span>
+                )}
+              </>
+            )}
+
+            {itemType === 'part' && !item.is_kit_part && (
+              <span className="mt-2 inline-block rounded-full bg-gray-100 px-2 py-1 text-xs font-medium text-gray-700">
+                Manually Added Part
+              </span>
+            )}
+
+            <p className="text-sm text-gray-500">
+              Code: {item.service_item_code || item.part_code || '-'}
+            </p>
+
+            <p className="mt-1 text-sm text-gray-600">
+              Quantity: {item.quantity}
+            </p>
+
+            <p className="text-sm text-gray-600">
+              Discount: {'\u20B9'}{item.discount_amount}
+            </p>
+
+            {item.source === 'ADDITIONAL' && (
+              <span className="mt-2 inline-block rounded-full bg-blue-100 px-2 py-1 text-xs font-medium text-blue-800">
+                Technician Finding
+              </span>
+            )}
+
+            {item.added_by_name && (
+              <p className="mt-1 text-xs text-gray-500">
+                Added by: {item.added_by_name}
+              </p>
+            )}
+          </div>
+
+          <span
+            className={`rounded-full px-3 py-1 text-xs font-semibold ${getStatusStyle(item.consent_status)}`}
+          >
+            {item.consent_status}
+          </span>
         </div>
 
-        <span
-          className={`rounded-full px-3 py-1 text-xs font-semibold ${getStatusStyle(item.consent_status)}`}
-        >
-          {item.consent_status}
-        </span>
-      </div>
+        {itemType === 'part' &&
+          item.is_optional_kit_part && (
+            <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50 p-3">
+              <label className="flex items-center gap-2 text-sm font-medium text-gray-800">
+                <input
+                  type="checkbox"
+                  checked={Boolean(item.is_selected)}
+                  disabled={
+                    submitting ||
+                    item.consent_status !== 'PENDING'
+                  }
+                  onChange={() => toggleOptionalKitPart(item)}
+                  className="h-4 w-4 rounded border-gray-300"
+                />
+                {item.is_selected
+                  ? 'Include optional part (selected)'
+                  : 'Include optional part (not selected)'}
+              </label>
 
-      {renderConsentActions(itemType, item)}
-    </div>
+              <p className="mt-1 text-xs text-gray-600">
+                {item.consent_status === 'PENDING'
+                  ? 'Choose whether this optional part should be included before requesting customer consent.'
+                  : 'Selection is locked because the parent service has received a consent decision.'}
+              </p>
+            </div>
+          )}
+
+        {isUnreviewedFinding && (
+          <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
+            <p className="font-semibold text-amber-900">
+              Advisor review required
+            </p>
+
+            <p className="mt-1 text-sm text-amber-800">
+              Match this technician finding to an active catalogue service
+              before recording customer consent.
+            </p>
+
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              <select
+                value={reviewSelections[item.id] || ''}
+                onChange={(e) =>
+                  setReviewSelections((previous) => ({
+                    ...previous,
+                    [item.id]: e.target.value,
+                  }))
+                }
+                disabled={submitting}
+                className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white p-2 text-sm"
+              >
+                <option value="">Select matching service</option>
+
+                {reviewableServiceItems.map((service) => {
+                  const price = service.vehicle_prices?.find(
+                    (entry) =>
+                      String(entry.vehicle_segment) ===
+                      String(jobCard?.vehicle_segment)
+                  )
+
+                  return (
+                    <option key={service.id} value={service.id}>
+                      {service.name} {'\u2014'} {'\u20B9'}{price?.labour_rate}
+                    </option>
+                  )
+                })}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => reviewTechnicianFinding(item.id)}
+                disabled={
+                  submitting ||
+                  !reviewSelections[item.id] ||
+                  reviewableServiceItems.length === 0
+                }
+                className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {submitting ? 'Reviewing...' : 'Assign Service'}
+              </button>
+            </div>
+
+            {reviewableServiceItems.length === 0 && (
+              <p className="mt-2 text-sm text-red-700">
+                No active catalogue services have a price for this vehicle
+                segment. Configure a service price first.
+              </p>
+            )}
+          </div>
+        )}
+
+        {!isUnreviewedFinding &&
+          renderConsentActions(itemType, item)}
+      </div>
+    )
+  }
+  const countablePartItems = partItems.filter(
+    (item) => !item.is_kit_part || item.is_selected
   )
 
-  const approvedCount = [
+  const countableItems = [
     ...workItems,
-    ...partItems,
-  ].filter((item) => item.consent_status === 'APPROVED').length
+    ...countablePartItems,
+  ]
 
-  const pendingCount = [
-    ...workItems,
-    ...partItems,
-  ].filter((item) => item.consent_status === 'PENDING').length
+  const approvedCount = countableItems.filter(
+    (item) => item.consent_status === 'APPROVED'
+  ).length
+
+  const pendingCount = countableItems.filter(
+    (item) => item.consent_status === 'PENDING'
+  ).length
 
   if (loading) {
     return (
@@ -789,14 +1013,16 @@ const WorksheetManagement = () => {
               </div>
             )}
 
+                        
             {duplicatePackageWarning && (
               <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-4">
                 <h3 className="font-semibold text-amber-800">
-                  Duplicate services detected
+                  Package cannot be applied
                 </h3>
 
                 <p className="mt-1 text-sm text-amber-700">
-                  The following services are already present in this worksheet:
+                  These services are already present in the worksheet.
+                  Remove the existing services before applying this package.
                 </p>
 
                 <ul className="mt-2 list-disc pl-5 text-sm text-amber-800">
@@ -805,35 +1031,17 @@ const WorksheetManagement = () => {
                   ))}
                 </ul>
 
-                <p className="mt-2 text-sm text-amber-700">
-                  Do you want to add these services again?
-                </p>
-
-                <div className="mt-3 flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => applyServicePackage(true)}
-                    disabled={submitting}
-                    className="rounded-lg bg-amber-600 px-4 py-2 text-sm text-white disabled:opacity-50"
-                  >
-                    Confirm and Apply
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDuplicatePackageWarning(null)
-                      setError('')
-
-                      }}
-                    disabled={submitting}
-                    className="rounded-lg border border-gray-300 px-4 py-2 text-sm"
-                  >
-                    Cancel
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setDuplicatePackageWarning(null)}
+                  disabled={submitting}
+                  className="mt-3 rounded-lg border border-amber-400 px-4 py-2 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  Dismiss
+                </button>
               </div>
             )}
+
 
             <button
               type="button"

@@ -14,7 +14,7 @@ import {
   CheckCircle2,
 } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useAuth } from '../../context/AuthContext'
+import { useAuth } from '../../context/useAuth'
 import api from '../../api/axios'
 
 const ACTIVE_STATUSES = ['RECEIVED', 'WORKSHEET', 'ESTIMATE', 'APPROVED']
@@ -118,7 +118,11 @@ export default function AdvisorDashboard() {
   }, [])
 
   useEffect(() => {
-    loadDashboard()
+    const timer = setTimeout(() => {
+      loadDashboard()
+    }, 0)
+
+    return () => clearTimeout(timer)
   }, [loadDashboard])
 
   const activeJobs = useMemo(

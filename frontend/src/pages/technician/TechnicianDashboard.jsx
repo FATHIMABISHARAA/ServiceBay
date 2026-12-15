@@ -9,7 +9,7 @@ import {
   RefreshCw,
   Wrench,
 } from 'lucide-react'
-import { useAuth } from '../../context/AuthContext'
+import { useAuth } from '../../context/useAuth'
 import { useNavigate } from 'react-router-dom'
 import api from '../../api/axios'
 
@@ -43,7 +43,11 @@ export default function TechnicianDashboard() {
   }, [])
 
   useEffect(() => {
-    loadJobs()
+    const timer = setTimeout(() => {
+      loadJobs()
+    }, 0)
+
+    return () => clearTimeout(timer)
   }, [loadJobs])
 
   async function handleAddFinding(jobId) {
@@ -318,7 +322,7 @@ export default function TechnicianDashboard() {
                           [job.id]: event.target.value,
                         }))
                       }
-                      placeholder="Describe the technical issue (5–200 characters)"
+                      placeholder={`Describe the technical issue (5\u2013200 characters)`}
                       className="mt-2 w-full rounded-xl border border-slate-300 p-3 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                     />
 

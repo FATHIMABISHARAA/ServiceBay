@@ -649,14 +649,26 @@ class ServicePartKitSerializer(serializers.ModelSerializer):
             getattr(self.instance, "vehicle_segment", ""),
         ) or ""
 
-        if service_item and not service_item.is_active:
+        if service_item and (
+            not service_item.is_active
+            or service_item.is_deleted
+        ):
             raise serializers.ValidationError(
-                {"service_item": "Selected service item is inactive."}
+                {
+                    "service_item": (
+                        "Selected service item is inactive or deleted."
+                    )
+                }
             )
 
-        if part and not part.is_active:
+        if part and (
+            not part.is_active
+            or part.is_deleted
+        ):
             raise serializers.ValidationError(
-                {"part": "Selected part is inactive."}
+                {
+                    "part": "Selected part is inactive or deleted."
+                }
             )
 
         if service_item and part:
@@ -769,15 +781,27 @@ class ServicePackageItemSerializer(serializers.ModelSerializer):
             getattr(self.instance, "service_item", None),
         )
 
-        if service_package and not service_package.is_active:
-            raise serializers.ValidationError({
-                "service_package": "Selected service package is inactive."
-            })
+        if service_package:
+            if service_package.is_deleted:
+                raise serializers.ValidationError({
+                    "service_package": "Selected service package is deleted."
+                })
 
-        if service_item and not service_item.is_active:
-            raise serializers.ValidationError({
-                "service_item": "Selected service item is inactive."
-            })
+            if not service_package.is_active:
+                raise serializers.ValidationError({
+                    "service_package": "Selected service package is inactive."
+                })
+
+        if service_item:
+            if service_item.is_deleted:
+                raise serializers.ValidationError({
+                    "service_item": "Selected service item is deleted."
+                })
+
+            if not service_item.is_active:
+                raise serializers.ValidationError({
+                    "service_item": "Selected service item is inactive."
+                })
 
         if service_package and service_item:
             existing_items = ServicePackageItem.objects.filter(
@@ -1448,6 +1472,18 @@ class JobPartItemSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    is_optional_kit_part = serializers.SerializerMethodField()
+
+
+    def get_is_optional_kit_part(self, obj):
+        return bool(
+            obj.service_part_kit_id
+            and obj.service_part_kit.is_optional
+        )
+    is_kit_part = serializers.SerializerMethodField()
+
+    def get_is_kit_part(self, obj):
+        return bool(obj.service_part_kit_id)
     work_item = serializers.PrimaryKeyRelatedField(
         queryset=JobWorkItem.objects.all(),
         required=False,
@@ -1468,6 +1504,8 @@ class JobPartItemSerializer(serializers.ModelSerializer):
             "quantity",
             "unit_price",
             "is_selected",
+            "is_optional_kit_part",
+            "is_kit_part",
             "discount_percentage",
             "discount_amount",
             "tax_percentage",

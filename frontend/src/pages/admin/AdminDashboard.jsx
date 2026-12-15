@@ -241,7 +241,11 @@ export default function AdminDashboard() {
   }, [])
 
   useEffect(() => {
-    loadDashboard()
+    const timer = setTimeout(() => {
+      loadDashboard()
+    }, 0)
+
+    return () => clearTimeout(timer)
   }, [loadDashboard])
 
   const displayValue = key => {

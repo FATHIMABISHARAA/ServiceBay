@@ -642,7 +642,6 @@ class ServicePackage(models.Model):
 
     name = models.CharField(
         max_length=200,
-        unique=True,
     )
 
     code = models.CharField(
@@ -708,6 +707,13 @@ class ServicePackage(models.Model):
 
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["name"],
+                condition=models.Q(is_deleted=False),
+                name="unique_active_service_package_name",
+            ),
+        ]
 
     def __str__(self):
         return self.name
@@ -1630,6 +1636,14 @@ class JobPartItem(models.Model):
         null=True,
         blank=True,
         related_name="part_items",
+    )
+
+    service_part_kit = models.ForeignKey(
+        ServicePartKit,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="job_part_items",
     )
     quantity = models.DecimalField(
         max_digits=10,

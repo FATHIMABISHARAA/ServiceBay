@@ -13,7 +13,6 @@ import ProtectedRoute from './components/ProtectedRoute'
 import AdminLayout from './layouts/AdminLayout'
 
 import Login from './pages/Login'
-import Dashboard from './pages/Dashboard'
 
 import AdminDashboard from './pages/admin/AdminDashboard'
 import StaffManagement from './pages/admin/StaffManagement'

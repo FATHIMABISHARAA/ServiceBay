@@ -2327,7 +2327,7 @@ class JobCardAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertTrue(
-            response.data["job_card_number"].startswith("JC-")
+            response.data["job_card_number"].startswith("JC/")
         )
         self.assertEqual(response.data["status"], "RECEIVED")
         self.assertEqual(
@@ -3349,6 +3349,101 @@ class WorksheetAPITests(APITestCase):
 
         self.assertIsNone(part_reconsent_log.decision)
 
+    def test_reconsent_resets_selected_optional_kit_part(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        work_item, _, part_item = self.create_optional_kit_part()
+
+        part_item.is_selected = True
+        part_item.save(update_fields=["is_selected"])
+
+        consent_response = self.client.post(
+            self.get_consent_url("work", work_item.id),
+            {
+                "decision": "APPROVED",
+                "notes": "Customer approved.",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            consent_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        update_response = self.client.patch(
+            f"{self.work_url}{work_item.id}/",
+            {"quantity": "2.00"},
+            format="json",
+        )
+
+        self.assertEqual(
+            update_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        work_item.refresh_from_db()
+        part_item.refresh_from_db()
+
+        self.assertEqual(work_item.consent_status, "PENDING")
+        self.assertEqual(part_item.consent_status, "PENDING")
+
+        self.assertTrue(
+            ConsentLog.objects.filter(
+                part_item=part_item,
+                event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+                decision=None,
+            ).exists()
+        )
+
+    def test_reconsent_skips_unselected_optional_kit_part(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        work_item, _, part_item = self.create_optional_kit_part()
+
+        consent_response = self.client.post(
+            self.get_consent_url("work", work_item.id),
+            {
+                "decision": "APPROVED",
+                "notes": "Customer approved.",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            consent_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        update_response = self.client.patch(
+            f"{self.work_url}{work_item.id}/",
+            {"quantity": "2.00"},
+            format="json",
+        )
+
+        self.assertEqual(
+            update_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        work_item.refresh_from_db()
+        part_item.refresh_from_db()
+
+        self.assertEqual(work_item.consent_status, "PENDING")
+        self.assertFalse(part_item.is_selected)
+        self.assertEqual(part_item.consent_status, "PENDING")
+
+        self.assertFalse(
+            ConsentLog.objects.filter(
+                part_item=part_item,
+                event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
+            ).exists()
+        )
+    
 
     def test_updating_pending_work_does_not_create_reconsent_log(self):
         self.client.force_authenticate(user=self.advisor)
@@ -3410,6 +3505,7 @@ class WorksheetAPITests(APITestCase):
             f"/api/workshop/job-cards/{self.job_card.id}/"
             f"{item_type}/{item_id}/consent/"
         )
+    
     def create_public_consent_request(self):
         self.client.force_authenticate(user=self.advisor)
 
@@ -3747,6 +3843,7 @@ class WorksheetAPITests(APITestCase):
             work_log.consent_round,
             part_log.consent_round,
         )
+
     def test_public_consent_declining_work_also_declines_linked_part(self):
         self.client.force_authenticate(user=self.advisor)
 
@@ -3878,6 +3975,7 @@ class WorksheetAPITests(APITestCase):
             second_response.status_code,
             status.HTTP_400_BAD_REQUEST,
         )
+
     def test_advisor_can_approve_work_item(self):
         self.client.force_authenticate(user=self.advisor)
         item = self.create_work_item()
@@ -4400,6 +4498,7 @@ class WorksheetAPITests(APITestCase):
             snapshot.malayalam_name,
             "എഞ്ചിൻ ശബ്ദം",
         )
+
     def test_generate_estimate_fails_without_approved_items(self):
         self.client.force_authenticate(user=self.advisor)
 
@@ -5249,7 +5348,481 @@ class WorksheetAPITests(APITestCase):
             status.HTTP_403_FORBIDDEN,
         )
 
+    def create_optional_kit_part(self, is_optional=True):
+        work_item = JobWorkItem.objects.create(
+            job_card=self.job_card,
+            service_item=self.service_item,
+            quantity="1.00",
+            labour_rate="500.00",
+            tax_percentage="18.00",
+            consent_status=JobWorkItem.ConsentStatus.PENDING,
+            added_by=self.advisor,
+        )
 
+        kit = ServicePartKit.objects.create(
+            service_item=self.service_item,
+            part=self.part,
+            quantity="1.00",
+            is_optional=is_optional,
+        )
+
+        part_item = JobPartItem.objects.create(
+            job_card=self.job_card,
+            part=self.part,
+            work_item=work_item,
+            service_part_kit=kit,
+            quantity="1.00",
+            unit_price=self.part.selling_price,
+            tax_percentage=self.part.tax_rate,
+            is_selected=not is_optional,
+            consent_status=JobPartItem.ConsentStatus.PENDING,
+        )
+
+        return work_item, kit, part_item
+
+    def test_advisor_can_select_optional_kit_part(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        _, _, part_item = self.create_optional_kit_part()
+
+        response = self.client.patch(
+            reverse(
+                "optional-kit-part-selection",
+                kwargs={
+                    "job_card_id": self.job_card.id,
+                    "item_id": part_item.id,
+                },
+            ),
+            {"is_selected": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        part_item.refresh_from_db()
+        self.assertTrue(part_item.is_selected)
+
+    def test_optional_kit_part_selection_creates_audit_log(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        _, _, part_item = self.create_optional_kit_part()
+
+        response = self.client.patch(
+            reverse(
+                "optional-kit-part-selection",
+                kwargs={
+                    "job_card_id": self.job_card.id,
+                    "item_id": part_item.id,
+                },
+            ),
+            {"is_selected": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        audit_log = AuditLog.objects.get(
+            action="OPTIONAL_KIT_PART_SELECTION_CHANGED",
+            target_type="JobPartItem",
+            target_id=str(part_item.id),
+        )
+
+        self.assertEqual(audit_log.actor, self.advisor)
+        self.assertEqual(
+            audit_log.metadata["previous_is_selected"],
+            False,
+        )
+        self.assertEqual(
+            audit_log.metadata["is_selected"],
+            True,
+        )
+
+    def test_advisor_can_deselect_optional_kit_part(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        _, _, part_item = self.create_optional_kit_part()
+        part_item.is_selected = True
+        part_item.save(update_fields=["is_selected"])
+
+        response = self.client.patch(
+            reverse(
+                "optional-kit-part-selection",
+                kwargs={
+                    "job_card_id": self.job_card.id,
+                    "item_id": part_item.id,
+                },
+            ),
+            {"is_selected": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        part_item.refresh_from_db()
+        self.assertFalse(part_item.is_selected)
+
+    def test_required_kit_part_selection_cannot_be_changed(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        _, _, part_item = self.create_optional_kit_part(
+            is_optional=False,
+        )
+
+        response = self.client.patch(
+            reverse(
+                "optional-kit-part-selection",
+                kwargs={
+                    "job_card_id": self.job_card.id,
+                    "item_id": part_item.id,
+                },
+            ),
+            {"is_selected": False},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        part_item.refresh_from_db()
+        self.assertTrue(part_item.is_selected)
+
+    def test_optional_part_selection_blocked_after_parent_consent(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        work_item, _, part_item = self.create_optional_kit_part()
+
+        work_item.consent_status = JobWorkItem.ConsentStatus.APPROVED
+        work_item.save(update_fields=["consent_status"])
+
+        response = self.client.patch(
+            reverse(
+                "optional-kit-part-selection",
+                kwargs={
+                    "job_card_id": self.job_card.id,
+                    "item_id": part_item.id,
+                },
+            ),
+            {"is_selected": True},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        part_item.refresh_from_db()
+        self.assertFalse(part_item.is_selected)
+
+    def test_optional_part_selection_blocked_during_pending_consent_request(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        _, _, part_item = self.create_optional_kit_part()
+
+        ConsentRequest.objects.create(
+            job_card=self.job_card,
+            consent_round=1,
+            expires_at=timezone.now() + timedelta(days=7),
+            status=ConsentRequest.Status.PENDING,
+        )
+
+        response = self.client.patch(
+            reverse(
+                "optional-kit-part-selection",
+                kwargs={
+                    "job_card_id": self.job_card.id,
+                    "item_id": part_item.id,
+                },
+            ),
+            {"is_selected": True},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        part_item.refresh_from_db()
+        self.assertFalse(part_item.is_selected)
+
+    def test_optional_part_selection_rejects_non_boolean_value(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        _, _, part_item = self.create_optional_kit_part()
+
+        response = self.client.patch(
+            reverse(
+                "optional-kit-part-selection",
+                kwargs={
+                    "job_card_id": self.job_card.id,
+                    "item_id": part_item.id,
+                },
+            ),
+            {"is_selected": "true"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        part_item.refresh_from_db()
+        self.assertFalse(part_item.is_selected)
+
+    def test_technician_cannot_change_optional_part_selection(self):
+        technician = User.objects.create_user(
+            username="kitselectiontechnician",
+            password="TechnicianPassword123!",
+            role="TECHNICIAN",
+        )
+
+        _, _, part_item = self.create_optional_kit_part()
+
+        self.client.force_authenticate(user=technician)
+
+        response = self.client.patch(
+            reverse(
+                "optional-kit-part-selection",
+                kwargs={
+                    "job_card_id": self.job_card.id,
+                    "item_id": part_item.id,
+                },
+            ),
+            {"is_selected": True},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        part_item.refresh_from_db()
+        self.assertFalse(part_item.is_selected)
+
+    def test_unauthenticated_user_cannot_change_optional_part_selection(self):
+        _, _, part_item = self.create_optional_kit_part()
+
+        response = self.client.patch(
+            reverse(
+                "optional-kit-part-selection",
+                kwargs={
+                    "job_card_id": self.job_card.id,
+                    "item_id": part_item.id,
+                },
+            ),
+            {"is_selected": True},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        part_item.refresh_from_db()
+        self.assertFalse(part_item.is_selected)
+
+    def test_unselected_optional_kit_part_is_excluded_from_consent_request(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        _, _, part_item = self.create_optional_kit_part()
+
+        response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/consent-requests/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        consent_request = ConsentRequest.objects.get(
+            id=response.data["consent_request_id"]
+        )
+
+        snapshots = ConsentRequestItem.objects.filter(
+            consent_request=consent_request
+        )
+
+        self.assertEqual(snapshots.count(), 1)
+        self.assertTrue(
+            snapshots.filter(
+                item_type=ConsentRequestItem.ItemType.WORK,
+            ).exists()
+        )
+        self.assertFalse(
+            snapshots.filter(part_item=part_item).exists()
+        )
+
+    def test_selected_optional_kit_part_inherits_parent_public_consent(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        work_item, _, part_item = self.create_optional_kit_part()
+
+        # Select the optional part before requesting consent.
+        part_item.is_selected = True
+        part_item.save(update_fields=["is_selected"])
+
+        request_response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/consent-requests/"
+        )
+
+        self.assertEqual(
+            request_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        consent_request = ConsentRequest.objects.get(
+            id=request_response.data["consent_request_id"]
+        )
+
+        # Linked parts inherit the parent's decision, so only
+        # the work item should have a separate snapshot.
+        snapshots = ConsentRequestItem.objects.filter(
+            consent_request=consent_request
+        )
+
+        self.assertEqual(snapshots.count(), 1)
+
+        work_snapshot = snapshots.get(
+            item_type=ConsentRequestItem.ItemType.WORK
+        )
+
+        self.client.force_authenticate(user=None)
+
+        public_url = reverse(
+            "public-consent-detail",
+            kwargs={"token": consent_request.token},
+        )
+
+        public_response = self.client.post(
+            public_url,
+            {
+                "customer_name": "Test Customer",
+                "approved_item_ids": [work_snapshot.id],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            public_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        work_item.refresh_from_db()
+        part_item.refresh_from_db()
+
+        self.assertEqual(work_item.consent_status, "APPROVED")
+        self.assertEqual(part_item.consent_status, "APPROVED")
+
+        self.assertTrue(
+            ConsentLog.objects.filter(
+                part_item=part_item,
+                decision="APPROVED",
+            ).exists()
+        )
+
+    def test_advisor_declining_work_declines_selected_optional_kit_part(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        work_item, _, part_item = self.create_optional_kit_part()
+
+        part_item.is_selected = True
+        part_item.save(update_fields=["is_selected"])
+
+        response = self.client.post(
+            self.get_consent_url("work", work_item.id),
+            {
+                "decision": "DECLINED",
+                "notes": "Customer declined the service.",
+                "consent_channel": "PHONE",
+                "consenting_person": "Test Customer",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        work_item.refresh_from_db()
+        part_item.refresh_from_db()
+
+        self.assertEqual(work_item.consent_status, "DECLINED")
+        self.assertEqual(part_item.consent_status, "DECLINED")
+
+        self.assertTrue(
+            ConsentLog.objects.filter(
+                part_item=part_item,
+                decision="DECLINED",
+                consent_channel=ConsentLog.ConsentChannel.PHONE,
+            ).exists()
+        )
+
+    def test_declined_parent_public_consent_declines_selected_kit_part(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        work_item, _, part_item = self.create_optional_kit_part()
+
+        part_item.is_selected = True
+        part_item.save(update_fields=["is_selected"])
+
+        request_response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/consent-requests/"
+        )
+
+        self.assertEqual(
+            request_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        consent_request = ConsentRequest.objects.get(
+            id=request_response.data["consent_request_id"]
+        )
+
+        work_snapshot = ConsentRequestItem.objects.get(
+            consent_request=consent_request,
+            item_type=ConsentRequestItem.ItemType.WORK,
+        )
+
+        self.client.force_authenticate(user=None)
+
+        public_url = reverse(
+            "public-consent-detail",
+            kwargs={"token": consent_request.token},
+        )
+
+        public_response = self.client.post(
+            public_url,
+            {
+                "customer_name": "Test Customer",
+                "approved_item_ids": [],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            public_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        work_item.refresh_from_db()
+        part_item.refresh_from_db()
+
+        self.assertEqual(work_item.consent_status, "DECLINED")
+        self.assertEqual(part_item.consent_status, "DECLINED")
+
+        self.assertTrue(
+            ConsentLog.objects.filter(
+                part_item=part_item,
+                decision="DECLINED",
+                consent_channel=ConsentLog.ConsentChannel.ONLINE,
+            ).exists()
+        )
+    
 
 class ApplyServicePackageAPITests(APITestCase):
 

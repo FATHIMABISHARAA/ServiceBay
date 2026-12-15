@@ -82,4 +82,28 @@ describe('getDuplicatePackageServices', () => {
 
     expect(result).toEqual([])
   })
+
+  it('detects duplicates when service IDs have different data types', () => {
+    const workItems = [
+      { service_item: 100 },
+    ]
+
+    const packageItems = [
+      { id: 1, service_package: '10', service_item: '100' },
+      { id: 2, service_package: '10', service_item: '200' },
+    ]
+
+    const result = getDuplicatePackageServices(
+      workItems,
+      packageItems,
+      10
+    )
+
+    expect(result).toEqual([
+      { id: 1, service_package: '10', service_item: '100' },
+    ])
+  })
+
+
+
 })

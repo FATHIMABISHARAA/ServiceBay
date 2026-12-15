@@ -16,7 +16,7 @@ from io import BytesIO
 from xml.sax.saxutils import escape
 from django.http import FileResponse
 from datetime import timedelta
-from django.db.models import Max
+from django.db.models import Max, Prefetch
 from django.urls import reverse
 from django.utils import timezone
 from reportlab.lib import colors
@@ -91,7 +91,9 @@ from .serializers import (
     TechnicianFindingSerializer,
 )
 from .services import (
+    attach_service_part_kit,
     calculate_line_amounts,
+    maybe_auto_approve_item,
     recalculate_job_card_totals,
 )
 
@@ -271,7 +273,12 @@ class ServiceItemListCreateView(generics.ListCreateAPIView):
         ).select_related(
             "category"
         ).prefetch_related(
-            "vehicle_prices"
+            Prefetch(
+                "vehicle_prices",
+                queryset=ServiceItemPrice.objects.filter(
+                    is_deleted=False
+                ),
+            )
         ).order_by("sort_order", "name")
 
     def perform_create(self, serializer):
@@ -297,7 +304,12 @@ class ServiceItemDetailView(generics.RetrieveUpdateAPIView):
         ).select_related(
             "category"
         ).prefetch_related(
-            "vehicle_prices"
+            Prefetch(
+                "vehicle_prices",
+                queryset=ServiceItemPrice.objects.filter(
+                    is_deleted=False
+                ),
+            )
         )
 
 
@@ -952,7 +964,9 @@ class ServicePackageItemDetailView(generics.RetrieveUpdateAPIView):
             )
 
         return ServicePackageItem.objects.filter(
-            is_deleted=False
+            is_deleted=False,
+            service_package__is_deleted=False,
+            service_item__is_deleted=False,
         ).select_related(
             "service_package",
             "service_item",
@@ -1181,15 +1195,13 @@ class JobWorkItemListCreateView(generics.ListCreateAPIView):
             "service_item",
         ).order_by("created_at")
 
+    
     def perform_create(self, serializer):
-
         with transaction.atomic():
-
             job_card = get_object_or_404(
                 JobCard.objects.select_for_update(),
                 pk=self.kwargs["job_card_id"],
             )
-            
 
             validate_worksheet_job_card(job_card)
 
@@ -1209,6 +1221,7 @@ class JobWorkItemListCreateView(generics.ListCreateAPIView):
                 price = ServiceItemPrice.objects.get(
                     service_item=service_item,
                     vehicle_segment=vehicle_segment,
+                    is_deleted=False,
                 )
             except ServiceItemPrice.DoesNotExist:
                 raise ValidationError({
@@ -1218,7 +1231,6 @@ class JobWorkItemListCreateView(generics.ListCreateAPIView):
                 })
 
             labour_rate = price.labour_rate
-
             line_subtotal = quantity * labour_rate
 
             validate_item_discount(
@@ -1227,12 +1239,28 @@ class JobWorkItemListCreateView(generics.ListCreateAPIView):
                 discount_amount,
             )
 
-            serializer.save(
+            work_item = serializer.save(
                 job_card=job_card,
                 labour_rate=labour_rate,
                 tax_percentage=service_item.tax_percentage,
+                source=JobWorkItem.Source.MANUAL,
+                added_by=self.request.user,
             )
 
+            attach_service_part_kit(
+                job_card,
+                work_item,
+                vehicle_segment,
+            )
+
+            maybe_auto_approve_item(
+                job_card,
+                work_item,
+                "work",
+                self.request.user,
+            )
+
+            recalculate_job_card_totals(job_card)
 
 
 class ApplyServicePackageView(APIView):
@@ -1281,6 +1309,28 @@ class ApplyServicePackageView(APIView):
                     "package": "This package has no active service items."
                 })
 
+            existing_service_ids = set(
+                JobWorkItem.objects.filter(
+                    job_card=job_card,
+                    service_item__isnull=False,
+                ).values_list("service_item_id", flat=True)
+            )
+
+            duplicate_service_names = [
+                item.service_item.name
+                for item in package_items
+                if item.service_item_id in existing_service_ids
+            ]
+
+            if duplicate_service_names:
+                raise ValidationError({
+                    "package": (
+                        "This package contains services already added "
+                        "to the worksheet: "
+                        + ", ".join(duplicate_service_names)
+                    )
+                })
+
             vehicle_segment = (
                 job_card.vehicle.vehicle_model.vehicle_segment
             )
@@ -1297,6 +1347,7 @@ class ApplyServicePackageView(APIView):
                     price = ServiceItemPrice.objects.get(
                         service_item=service_item,
                         vehicle_segment=vehicle_segment,
+                        is_deleted=False,
                     )
                 except ServiceItemPrice.DoesNotExist:
                     raise ValidationError({
@@ -1330,9 +1381,25 @@ class ApplyServicePackageView(APIView):
                     job_card=job_card,
                     labour_rate=labour_rate,
                     tax_percentage=service_item.tax_percentage,
+                    source=JobWorkItem.Source.PACKAGE,
+                    added_by=request.user,
+                )
+
+                attach_service_part_kit(
+                    job_card,
+                    created_item,
+                    vehicle_segment,
+                )
+
+                maybe_auto_approve_item(
+                    job_card,
+                    created_item,
+                    "work",
+                    request.user,
                 )
 
                 created_items.append(created_item)
+            recalculate_job_card_totals(job_card)
 
             return Response(
                 {
@@ -1346,133 +1413,6 @@ class ApplyServicePackageView(APIView):
                 },
                 status=status.HTTP_201_CREATED,
             )
-class TechnicianFindingReviewView(APIView):
-    """
-    Admin/Advisor reviews a technician finding and assigns
-    a catalogue service with the correct vehicle-segment price.
-    Customer consent remains pending.
-    """
-    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
-
-    def post(self, request, job_card_id, item_id):
-        raw_service_item_id = request.data.get("service_item_id")
-
-        try:
-            service_item_id = int(raw_service_item_id)
-            if service_item_id <= 0:
-                raise ValueError
-        except (TypeError, ValueError):
-            raise ValidationError({
-                "service_item_id": "A valid service item ID is required."
-            })
-
-        with transaction.atomic():
-            job_card = get_object_or_404(
-                JobCard.objects.select_for_update().select_related(
-                    "vehicle__vehicle_model"
-                ),
-                pk=job_card_id,
-            )
-
-            validate_worksheet_job_card(job_card)
-
-            item = get_object_or_404(
-                JobWorkItem.objects.select_for_update().select_related(
-                    "added_by",
-                    "service_item",
-                ),
-                pk=item_id,
-                job_card=job_card,
-            )
-
-            if item.service_item_id is not None:
-                raise ValidationError(
-                    "This finding has already been assigned a service."
-                )
-
-            if item.source != JobWorkItem.Source.ADDITIONAL:
-                raise ValidationError(
-                    "Only additional technician findings can be reviewed here."
-                )
-
-            if (
-                item.added_by is None
-                or item.added_by.role != "TECHNICIAN"
-            ):
-                raise ValidationError(
-                    "This item was not submitted by a technician."
-                )
-
-            if item.consent_status != JobWorkItem.ConsentStatus.PENDING:
-                raise ValidationError(
-                    "Only pending technician findings can be reviewed."
-                )
-
-            service_item = get_object_or_404(
-                ServiceItem.objects.select_related("category"),
-                pk=service_item_id,
-                is_active=True,
-                is_deleted=False,
-            )
-
-            segment = (
-                job_card.vehicle.vehicle_model.vehicle_segment
-            )
-
-            service_price = get_object_or_404(
-                ServiceItemPrice,
-                service_item=service_item,
-                vehicle_segment=segment,
-                is_deleted=False,
-            )
-
-            line_values = calculate_line_amounts(
-                item.quantity,
-                service_price.labour_rate,
-                item.discount_amount,
-                service_item.tax_percentage,
-            )
-
-            item.service_item = service_item
-            item.labour_rate = service_price.labour_rate
-            item.tax_percentage = service_item.tax_percentage
-            item.line_total = line_values[4]
-
-            # Preserve the technician's original description.
-            # Do not approve the item during review.
-            item.consent_status = JobWorkItem.ConsentStatus.PENDING
-
-            item.save(update_fields=[
-                "service_item",
-                "labour_rate",
-                "tax_percentage",
-                "line_total",
-                "consent_status",
-                "updated_at",
-            ])
-
-            recalculate_job_card_totals(job_card)
-
-            record_audit_log(
-                actor=request.user,
-                action="TECHNICIAN_FINDING_REVIEWED",
-                description=(
-                    "Technician finding matched to a catalogue service."
-                ),
-                target_type="JobWorkItem",
-                target_id=item.id,
-                metadata={
-                    "job_card_id": job_card.id,
-                    "job_card_number": job_card.job_card_number,
-                    "service_item_id": service_item.id,
-                    "vehicle_segment": segment,
-                },
-            )
-
-        return Response(
-            JobWorkItemSerializer(item).data,
-            status=status.HTTP_200_OK,
-        )
 
 class AdvisorReviewTechnicianFindingView(APIView):
     """
@@ -1699,9 +1639,11 @@ class JobWorkItemDetailView(generics.RetrieveUpdateAPIView):
                 )
 
                 for part in linked_parts:
-                    if part.consent_status == "PENDING":
+                    if not part.is_selected:
                         continue
 
+                    if part.consent_status == "PENDING":
+                        continue
                     ConsentLog.objects.create(
                         job_card=job_card,
                         item_type=ConsentLog.ItemType.PART,
@@ -1746,6 +1688,7 @@ class JobPartItemListCreateView(generics.ListCreateAPIView):
             "job_card",
             "part",
             "work_item",
+            "service_part_kit",
 
         ).order_by("created_at")
 
@@ -1794,6 +1737,113 @@ class JobPartItemListCreateView(generics.ListCreateAPIView):
                 unit_price=unit_price,
                 tax_percentage=part.tax_rate,
                 consent_status=consent_status,
+                is_selected=True,
+            )
+
+class OptionalKitPartSelectionView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def patch(self, request, job_card_id, item_id):
+        is_selected = request.data.get("is_selected")
+
+        if not isinstance(is_selected, bool):
+            raise ValidationError({
+                "is_selected": "A Boolean value is required."
+            })
+
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            validate_worksheet_job_card(job_card)
+
+            item = get_object_or_404(
+                JobPartItem.objects.select_for_update(of=("self",)).select_related(
+                    "part",
+                    "work_item",
+                    "service_part_kit",
+                ),
+                pk=item_id,
+                job_card=job_card,
+            )
+
+            kit = item.service_part_kit
+
+            if (
+                kit is None
+                or not kit.is_optional
+                or item.work_item_id is None
+            ):
+                raise ValidationError({
+                    "is_selected": (
+                        "Only optional kit parts linked to a service "
+                        "can be selected or deselected."
+                    )
+                })
+
+            if (
+                kit.service_item_id != item.work_item.service_item_id
+                or kit.part_id != item.part_id
+            ):
+                raise ValidationError({
+                    "is_selected": "The kit and job part do not match."
+                })
+
+            if item.work_item.consent_status != "PENDING":
+                raise ValidationError({
+                    "consent": (
+                        "Optional parts cannot be changed after "
+                        "the parent service receives a consent decision."
+                    )
+                })
+
+            if ConsentRequest.objects.filter(
+                job_card=job_card,
+                status=ConsentRequest.Status.PENDING,
+            ).exists():
+                raise ValidationError({
+                    "consent": (
+                        "Cancel or complete the pending customer "
+                        "consent request before changing optional parts."
+                    )
+                })
+
+            if item.is_selected == is_selected:
+                return Response(
+                    JobPartItemSerializer(item).data,
+                    status=status.HTTP_200_OK,
+                )
+
+            previous_selection = item.is_selected
+            item.is_selected = is_selected
+            item.save(update_fields=["is_selected", "updated_at"])
+
+            recalculate_job_card_totals(job_card)
+
+            record_audit_log(
+                actor=request.user,
+                action="OPTIONAL_KIT_PART_SELECTION_CHANGED",
+                description=(
+                    "Advisor changed the selection of an optional "
+                    "service kit part."
+                ),
+                target_type="JobPartItem",
+                target_id=item.id,
+                metadata={
+                    "job_card_id": job_card.id,
+                    "job_card_number": job_card.job_card_number,
+                    "work_item_id": item.work_item_id,
+                    "part_id": item.part_id,
+                    "previous_is_selected": previous_selection,
+                    "is_selected": is_selected,
+                },
+            )
+
+            return Response(
+                JobPartItemSerializer(item).data,
+                status=status.HTTP_200_OK,
             )
 
 
@@ -1918,6 +1968,9 @@ class JobItemConsentView(APIView):
                 )
 
                 for part in linked_parts:
+                    if not part.is_selected:
+                        continue
+
                     if part.consent_status == decision:
                         continue
 
@@ -1937,6 +1990,7 @@ class JobItemConsentView(APIView):
                         consenting_person=consenting_person,
                         consent_round=item_consent_round,
                         recorded_by=request.user,
+
                         )
                         
 
@@ -1971,7 +2025,7 @@ class ConsentRequestCreateView(APIView):
 
             # Collect pending work items.
             pending_work_items = list(
-                JobWorkItem.objects.select_for_update()
+                JobWorkItem.objects.select_for_update(of=("self",))
                 .filter(
                     job_card=job_card,
                     consent_status=JobWorkItem.ConsentStatus.PENDING,
@@ -1990,14 +2044,15 @@ class ConsentRequestCreateView(APIView):
                     "Review and assign a catalogue service to all "
                     "technician findings before requesting customer consent."
                 )
-            # Collect pending parts, including linked parts.
-            # Linked parts will inherit their parent's decision
+            # Collect pending selected standalone parts.
+            # Linked parts inherit their parent's decision
             # in the public customer decision endpoint.
             pending_part_items = list(
-                JobPartItem.objects.select_for_update()
+                JobPartItem.objects.select_for_update(of=("self",))
                 .filter(
                     job_card=job_card,
                     work_item__isnull=True,
+                    is_selected=True,
                     consent_status=JobPartItem.ConsentStatus.PENDING,
                 )
                 .select_related("part")
@@ -2212,6 +2267,7 @@ class PublicConsentRequestDetailView(APIView):
             JobPartItem.objects.filter(
                 job_card=job_card,
                 consent_status=JobPartItem.ConsentStatus.APPROVED,
+                is_selected=True,
             ).select_related("part")
         )
 
@@ -2393,7 +2449,7 @@ class PublicConsentRequestDetailView(APIView):
 
                 if snapshot.item_type == ConsentRequestItem.ItemType.WORK:
                     item = get_object_or_404(
-                        JobWorkItem.objects.select_for_update()
+                        JobWorkItem.objects.select_for_update(of=("self",))
                         .select_related("service_item"),
                         pk=snapshot.work_item_id,
                         job_card=job_card,
@@ -2459,6 +2515,9 @@ class PublicConsentRequestDetailView(APIView):
                     )
 
                     for part in linked_parts:
+                        if not part.is_selected:
+                            continue
+
                         if part.consent_status != JobPartItem.ConsentStatus.PENDING:
                             raise ValidationError({
                                 "consent": (
@@ -2503,6 +2562,13 @@ class PublicConsentRequestDetailView(APIView):
                             "consent": (
                                 "A linked part cannot receive an "
                                 "independent customer decision."
+                            )
+                        })
+                    if not item.is_selected:
+                        raise ValidationError({
+                            "consent": (
+                                "This part is no longer selected. "
+                                "Please request customer consent again."
                             )
                         })
 
@@ -2609,6 +2675,7 @@ class EstimateGenerateView(APIView):
                 JobPartItem.objects.filter(
                     job_card=job_card,
                     consent_status=JobPartItem.ConsentStatus.APPROVED,
+                    is_selected=True,
                 ).select_related("part")
             )
 
@@ -3151,7 +3218,9 @@ class EstimatePDFView(APIView):
         )
 
         advised_parts = list(
-            job_card.part_items.exclude(
+            job_card.part_items.filter(
+                is_selected=True,
+            ).exclude(
                 consent_status=JobPartItem.ConsentStatus.APPROVED
             ).select_related("part")
         )

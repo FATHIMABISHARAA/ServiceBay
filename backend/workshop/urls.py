@@ -48,6 +48,8 @@ from .views import (
     JobWorkItemListCreateView,
     ApplyServicePackageView,
     JobPartItemListCreateView,
+    OptionalKitPartSelectionView,
+
     JobItemConsentView,
     EstimateGenerateView,
     PublicEstimateDetailView,
@@ -59,7 +61,7 @@ from .views import (
     PublicConsentRequestDetailView,
     TechnicianJobCardListView,
     TechnicianFindingCreateView,
-    TechnicianFindingReviewView,
+    
     AdvisorReviewTechnicianFindingView,
     
 
@@ -336,6 +338,14 @@ urlpatterns = [
         JobPartItemListCreateView.as_view(),
         name="job-part-items",
     ),
+
+    path(
+        "job-cards/<int:job_card_id>/part-items/<int:item_id>/selection/",
+        OptionalKitPartSelectionView.as_view(),
+        name="optional-kit-part-selection",
+    ),
+    
+    
     path(
         "job-cards/<int:job_card_id>/<str:item_type>/<int:item_id>/consent/",
         JobItemConsentView.as_view(),
@@ -388,11 +398,7 @@ urlpatterns = [
         TechnicianFindingCreateView.as_view(),
         name="technician-finding-create",
     ),
-        path(
-        "job-cards/<int:job_card_id>/work-items/<int:item_id>/review/",
-        TechnicianFindingReviewView.as_view(),
-        name="technician-finding-review",
-    ),
+       
         path(
         "job-cards/<int:job_card_id>/work-items/<int:item_id>/review/",
         AdvisorReviewTechnicianFindingView.as_view(),

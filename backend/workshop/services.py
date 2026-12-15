@@ -160,6 +160,8 @@ def attach_service_part_kit(job_card, work_item, vehicle_segment):
         part_item = JobPartItem.objects.create(
             job_card=job_card,
             work_item=work_item,
+            service_part_kit=kit,
+
             part=kit.part,
             quantity=kit.quantity,
             unit_price=kit.part.selling_price,
@@ -231,6 +233,9 @@ def maybe_auto_approve_item(job_card, item, item_type, user):
         item.save(update_fields=["consent_status", "updated_at"])
 
         for part in linked_parts:
+            if not part.is_selected:
+                continue
+
             if part.consent_status == JobPartItem.ConsentStatus.APPROVED:
                 continue
             ConsentLog.objects.create(
@@ -642,7 +647,9 @@ def build_estimate_pdf(estimate):
             ).select_related("service_item")
         )
         advised_parts = list(
-            job_card.part_items.exclude(
+            job_card.part_items.filter(
+                is_selected=True,
+            ).exclude(
                 consent_status=JobPartItem.ConsentStatus.APPROVED
             ).select_related("part")
         )
