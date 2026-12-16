@@ -11,7 +11,9 @@ import { useAuth } from './context/useAuth'
 import ProtectedRoute from './components/ProtectedRoute'
 
 import AdminLayout from './layouts/AdminLayout'
-
+import AdvisorLayout from './layouts/AdvisorLayout'
+import AdvisorSharedLayout from './layouts/AdvisorSharedLayout'
+import TechnicianLayout from './layouts/TechnicianLayout'
 import Login from './pages/Login'
 
 import AdminDashboard from './pages/admin/AdminDashboard'
@@ -140,37 +142,50 @@ function App() {
             </Route>
           </Route>
 
-          {/* Advisor routes */}
-          <Route element={<ProtectedRoute allowedRoles={['ADVISOR']} />}>
-            <Route
-              path="/advisor"
-              element={<AdvisorDashboard />}
-            />
-            <Route
-              path="/advisor/job-cards/:jobCardId/worksheet"
-              element={<WorksheetManagement />}
-            />
-            
-          </Route>
-          {/* admin and advisor routes */}
-          <Route element={<ProtectedRoute allowedRoles={['ADMIN', 'ADVISOR']} />}>
-            <Route
-              path="/advisor/job-cards"
-              element={<JobCardManagement />}
-            />
 
-            <Route
-              path="/advisor/estimates"
-              element={<EstimateManagement />}
-            />
+                    {/* Advisor-only routes */}
+          <Route element={<ProtectedRoute allowedRoles={['ADVISOR']} />}>
+            <Route element={<AdvisorLayout />}>
+              <Route
+                path="/advisor"
+                element={<AdvisorDashboard />}
+              />
+              <Route
+                path="/advisor/job-cards/:jobCardId/worksheet"
+                element={<WorksheetManagement />}
+              />
+            </Route>
           </Route>
+
+          {/* Admin and Advisor shared pages */}
+          <Route element={<ProtectedRoute allowedRoles={['ADMIN', 'ADVISOR']} />}>
+            <Route element={<AdvisorSharedLayout />}>
+              <Route
+                path="/advisor/vehicle-receiving"
+                element={<JobCardManagement />}
+              />
+              <Route
+                path="/advisor/job-cards"
+                element={<JobCardManagement />}
+              />
+              <Route
+                path="/advisor/estimates"
+                element={<EstimateManagement />}
+              />
+            </Route>
+          </Route>
+
+
           {/* Technician routes */}
           <Route element={<ProtectedRoute allowedRoles={['TECHNICIAN']} />}>
-            <Route
-              path="/technician"
-              element={<TechnicianDashboard />}
-            />
+            <Route element={<TechnicianLayout />}>
+              <Route
+                path="/technician"
+                element={<TechnicianDashboard />}
+              />
+            </Route>
           </Route>
+
 
           {/* Unauthorized page */}
           <Route

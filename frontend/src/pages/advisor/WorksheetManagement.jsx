@@ -828,7 +828,7 @@ const WorksheetManagement = () => {
             className="mb-3 flex items-center gap-2 text-sm text-gray-500 hover:text-gray-900"
           >
             <ArrowLeft size={16} />
-            Back to Vehicle Receiving
+            Back to Job Card List
           </button>
 
           <h1 className="text-2xl font-bold text-gray-900">

@@ -30,7 +30,7 @@ const menuItems = [
   { label: 'Vehicle Management', icon: Car, path: '/admin/vehicles' },
   { label: 'Complaint Management', icon: MessageSquare, path: '/admin/complaints' },
   { label: 'Audit Logs', icon: ClipboardList, path: '/admin/audit-logs' },
-  { label: 'Vehicle Receiving', icon: ClipboardList, path: '/advisor/job-cards' },
+  { label: 'Vehicle Receiving', icon: ClipboardList, path: '/advisor/vehicle-receiving' },
 ]
 
 export default function AdminSidebar({ isOpen = false, onClose }) {

@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   Plus,
   RefreshCw,
@@ -30,13 +30,17 @@ export default function CustomerManagement() {
   const [form, setForm] = useState(emptyForm)
   const [saving, setSaving] = useState(false)
 
-  // Load customers
-  async function loadCustomers() {
+   // Load customers using backend search
+  const loadCustomers = useCallback(async (searchTerm = '') => {
     setLoading(true)
     setError('')
 
     try {
-      const response = await api.get('/workshop/customers/')
+      const response = await api.get('/workshop/customers/', {
+        params: searchTerm.trim()
+          ? { search: searchTerm.trim() }
+          : {},
+      })
 
       const data = Array.isArray(response.data)
         ? response.data
@@ -51,22 +55,18 @@ export default function CustomerManagement() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
 
-  // Load customers when page opens
-    useEffect(() => {
-      let cancelled = false
+  // Search customers with a short delay
+  useEffect(() => {
+    const timeoutId = setTimeout(() => {
+      loadCustomers(search)
+    }, 300)
 
-      Promise.resolve().then(() => {
-        if (!cancelled) {
-          loadCustomers()
-        }
-      })
+    return () => clearTimeout(timeoutId)
+  }, [search, loadCustomers])
 
-      return () => {
-        cancelled = true
-      }
-    }, [])
+
 
   // Open add form
   function openAddForm() {
@@ -193,21 +193,7 @@ export default function CustomerManagement() {
     }
   }
 
-  // Search customers
-  const filteredCustomers = customers.filter((customer) => {
-    const text = [
-      customer.name,
-      customer.phone,
-      customer.alternate_phone,
-      customer.email,
-      customer.address,
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase()
 
-    return text.includes(search.toLowerCase())
-  })
 
   return (
     <div className="space-y-6">
@@ -272,7 +258,7 @@ export default function CustomerManagement() {
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search by name, phone or email..."
+              placeholder="Search by name, phone, WhatsApp or customer code..."
               className="w-full rounded-lg border border-slate-300 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-blue-500"
             />
           </div>
@@ -299,7 +285,7 @@ export default function CustomerManagement() {
               </thead>
 
               <tbody>
-                {filteredCustomers.map((customer) => (
+                {customers.map((customer) => (
                   <tr
                     key={customer.id}
                     className="border-t border-slate-100"
@@ -356,7 +342,7 @@ export default function CustomerManagement() {
                   </tr>
                 ))}
 
-                {filteredCustomers.length === 0 && (
+                {customers.length === 0 && (
                   <tr>
                     <td
                       colSpan="6"

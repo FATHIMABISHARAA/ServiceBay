@@ -1,6 +1,6 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   Plus,
   RefreshCw,
@@ -123,8 +123,12 @@ const compressVehiclePhoto = (file) => {
 
 function JobCardManagement() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const isReceivingPage =
+    location.pathname === '/advisor/vehicle-receiving'
   const [customers, setCustomers] = useState([])
   const [vehicles, setVehicles] = useState([])
+  const [vehicleModels, setVehicleModels] = useState([])
   const [jobCards, setJobCards] = useState([])
   const [complaintCategories, setComplaintCategories] = useState([])
   const [complaintItems, setComplaintItems] = useState([])
@@ -145,7 +149,26 @@ function JobCardManagement() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [signatureData, setSignatureData] = useState('')
+    // Quick-add customer
+  const [showCustomerForm, setShowCustomerForm] = useState(false)
+  const [customerForm, setCustomerForm] = useState({
+    name: '',
+    phone: '',
+    alternate_phone: '',
+    email: '',
+    address: '',
+  })
+  const [savingCustomer, setSavingCustomer] = useState(false)
+  const [customerFormError, setCustomerFormError] = useState('')
 
+  // Quick-add vehicle
+  const [showVehicleForm, setShowVehicleForm] = useState(false)
+  const [vehicleForm, setVehicleForm] = useState({
+    vehicle_model: '',
+    registration_number: '',
+  })
+  const [savingVehicle, setSavingVehicle] = useState(false)
+  const [vehicleFormError, setVehicleFormError] = useState('')
   // Keep track of generated preview URLs for cleanup.
   const previewUrlsRef = useRef({})
 
@@ -158,12 +181,15 @@ function JobCardManagement() {
       const [
         customerRes,
         vehicleRes,
+        vehicleModelRes,
+
         jobCardRes,
         categoryRes,
         complaintRes,
       ] = await Promise.all([
         api.get('/workshop/customers/'),
         api.get('/workshop/vehicles/'),
+        api.get('/workshop/vehicle-models/'),
         api.get('/workshop/job-cards/'),
         api.get('/workshop/complaint-categories/'),
         api.get('/workshop/complaint-items/'),
@@ -180,6 +206,11 @@ function JobCardManagement() {
 
       setCustomers(getResults(customerRes))
       setVehicles(getResults(vehicleRes))
+      setVehicleModels(
+        getResults(vehicleModelRes).filter(
+          (model) => model.is_active
+        )
+      )
       setJobCards(getResults(jobCardRes))
 
       setComplaintCategories(
@@ -269,6 +300,149 @@ function JobCardManagement() {
       ...(name === 'customer' ? { vehicle: '' } : {}),
     }))
   }
+
+  const handleCustomerFormChange = (e) => {
+    const { name, value } = e.target
+
+    setCustomerForm((previous) => ({
+      ...previous,
+      [name]: value,
+    }))
+  }
+
+  const handleCreateCustomer = async (e) => {
+    e?.preventDefault?.()
+    setCustomerFormError('')
+
+    if (!customerForm.name.trim() || !customerForm.phone.trim()) {
+      setCustomerFormError('Customer name and phone are required.')
+      return
+    }
+
+    setSavingCustomer(true)
+
+    try {
+      const payload = {
+        ...customerForm,
+        name: customerForm.name.trim(),
+        phone: customerForm.phone.trim(),
+        alternate_phone: customerForm.alternate_phone.trim(),
+        email: customerForm.email.trim(),
+        address: customerForm.address.trim(),
+        is_active: true,
+      }
+
+      const response = await api.post('/workshop/customers/', payload)
+      const newCustomer = response.data
+
+      setCustomers((previous) => [newCustomer, ...previous])
+
+      setForm((previous) => ({
+        ...previous,
+        customer: String(newCustomer.id),
+        vehicle: '',
+      }))
+
+      setCustomerForm({
+        name: '',
+        phone: '',
+        alternate_phone: '',
+        email: '',
+        address: '',
+      })
+
+      setShowCustomerForm(false)
+      setSuccess(`Customer "${newCustomer.name}" created successfully.`)
+    } catch (err) {
+      const data = err.response?.data
+      const message =
+        typeof data === 'string'
+          ? data
+          : data && typeof data === 'object'
+            ? Object.entries(data)
+                .map(([field, messages]) =>
+                  `${field}: ${Array.isArray(messages) ? messages.join(', ') : messages}`
+                )
+                .join(' | ')
+            : err.message || 'Unable to create customer.'
+
+      setCustomerFormError(message)
+    } finally {
+      setSavingCustomer(false)
+    }
+  }
+
+  const handleVehicleFormChange = (e) => {
+    const { name, value } = e.target
+
+    setVehicleForm((previous) => ({
+      ...previous,
+      [name]: value,
+    }))
+  }
+
+  const handleCreateVehicle = async (e) => {
+    e?.preventDefault?.()
+    setVehicleFormError('')
+
+    if (!form.customer) {
+      setVehicleFormError('Please select a customer first.')
+      return
+    }
+
+    if (!vehicleForm.vehicle_model || !vehicleForm.registration_number.trim()) {
+      setVehicleFormError('Vehicle model and registration number are required.')
+      return
+    }
+
+    setSavingVehicle(true)
+
+    try {
+      const payload = {
+        customer: Number(form.customer),
+        vehicle_model: Number(vehicleForm.vehicle_model),
+        registration_number: vehicleForm.registration_number.trim(),
+        is_active: true,
+      }
+
+      const response = await api.post('/workshop/vehicles/', payload)
+      const newVehicle = response.data
+
+      setVehicles((previous) => [newVehicle, ...previous])
+
+      setForm((previous) => ({
+        ...previous,
+        vehicle: String(newVehicle.id),
+      }))
+
+      setVehicleForm({
+        vehicle_model: '',
+        registration_number: '',
+      })
+
+      setShowVehicleForm(false)
+      setSuccess(
+        `Vehicle "${newVehicle.registration_number}" created successfully.`
+      )
+    } catch (err) {
+      const data = err.response?.data
+      const message =
+        typeof data === 'string'
+          ? data
+          : data && typeof data === 'object'
+            ? Object.entries(data)
+                .map(([field, messages]) =>
+                  `${field}: ${Array.isArray(messages) ? messages.join(', ') : messages}`
+                )
+                .join(' | ')
+            : err.message || 'Unable to create vehicle.'
+
+      setVehicleFormError(message)
+    } finally {
+      setSavingVehicle(false)
+    }
+  }
+
   const toggleComplaint = (complaint) => {
     setForm((previous) => {
       const selected = previous.complaint_entries || []
@@ -379,7 +553,7 @@ function JobCardManagement() {
   // PHOTO UPLOAD
   // --------------------------------------------------
 
-  
+
   const uploadJobPhotos = async (jobCardId) => {
     // Fetch photos already saved for this job card.
     const response = await api.get(
@@ -607,6 +781,11 @@ function JobCardManagement() {
       // Upload the customer signature.
       await uploadJobCardSignature(jobCardId)
 
+      // Mark receiving complete only after all required uploads succeed.
+      await api.post(
+        `/workshop/job-cards/${jobCardId}/complete-receiving/`
+      )
+
       setSuccess(
         `Job card ${jobCardId} saved with all four vehicle photos and customer signature.`
       )
@@ -697,11 +876,13 @@ function JobCardManagement() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-800">
-            Vehicle Receiving
+            {isReceivingPage ? 'Vehicle Receiving' : 'Job Card List'}
           </h1>
 
           <p className="mt-1 text-sm text-gray-500">
-            Register incoming vehicles and create job cards.
+            {isReceivingPage
+              ? 'Register incoming vehicles and create job cards.'
+              : 'Search, review and manage existing job cards.'}
           </p>
         </div>
 
@@ -732,574 +913,739 @@ function JobCardManagement() {
         </div>
       )}
 
-      {/* CREATE JOB CARD */}
+      {isReceivingPage && (
+        <>
+          {/* CREATE JOB CARD */}
 
-      <div className="rounded-xl border bg-white p-5 shadow-sm">
+          <div className="rounded-xl border bg-white p-5 shadow-sm">
 
-        <div className="mb-5 flex items-center gap-2">
-          <Plus size={20} className="text-blue-600" />
 
-          <h2 className="text-lg font-semibold text-gray-800">
-            Create Job Card
-          </h2>
-        </div>
+            <div className="mb-5 flex items-center gap-2">
+              <Plus size={20} className="text-blue-600" />
 
-        {/* PENDING JOB CARD MESSAGE */}
-
-        {pendingJobCardId && (
-          <div className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
-            Job card ID {pendingJobCardId} has already been created.
-            Submit again to retry uploading missing photos and the
-            signature. A duplicate job card will not be created.
-          </div>
-        )}
-
-        <form
-          onSubmit={handleSubmit}
-          className="space-y-5"
-        >
-
-          {/* CUSTOMER AND VEHICLE */}
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Customer *
-              </label>
-
-              <select
-                name="customer"
-                value={form.customer}
-                onChange={handleChange}
-                required
-                disabled={Boolean(pendingJobCardId)}
-                className="w-full rounded-lg border px-3 py-2"
-              >
-                <option value="">Select customer</option>
-
-                {customers
-                  .filter((customer) => customer.is_active)
-                  .map((customer) => (
-                    <option
-                      key={customer.id}
-                      value={customer.id}
-                    >
-                      {customer.name} - {customer.phone}
-                    </option>
-                  ))}
-              </select>
+              <h2 className="text-lg font-semibold text-gray-800">
+                Create Job Card
+              </h2>
             </div>
 
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Vehicle *
-              </label>
+            {/* PENDING JOB CARD MESSAGE */}
 
-              <select
-                name="vehicle"
-                value={form.vehicle}
-                onChange={handleChange}
-                required
-                disabled={
-                  !form.customer || Boolean(pendingJobCardId)
-                }
-                className="w-full rounded-lg border px-3 py-2 disabled:bg-gray-100"
-              >
-                <option value="">Select vehicle</option>
-
-                {customerVehicles
-                  .filter((vehicle) => vehicle.is_active)
-                  .map((vehicle) => (
-                    <option
-                      key={vehicle.id}
-                      value={vehicle.id}
-                    >
-                      {vehicle.registration_number} - {vehicle.vehicle_model_name}
-                    </option>
-                  ))}
-              </select>
-
-              {form.customer && customerVehicles.length === 0 && (
-                <p className="mt-1 text-xs text-amber-600">
-                  No vehicles found for this customer.
-                </p>
-              )}
-            </div>
-
-            {/* ODOMETER */}
-
-            <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">
-                Odometer Reading (km) *
-              </label>
-
-              <input
-                type="number"
-                name="odometer_reading"
-                min="0"
-                value={form.odometer_reading}
-                onChange={handleChange}
-                required
-                disabled={Boolean(pendingJobCardId)}
-                className="w-full rounded-lg border px-3 py-2"
-                placeholder="Enter current kilometer reading"
-              />
-            </div>
-
-            {/* FUEL LEVEL */}
-
-            <div>
-              <div className="mb-2 flex items-center justify-between">
-                <label className="text-sm font-medium text-gray-700">
-                  Fuel Level
-                </label>
-
-                <span className="rounded-lg bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
-                  {form.fuel_level_percent}%
-                </span>
+            {pendingJobCardId && (
+              <div className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+                Job card ID {pendingJobCardId} has already been created.
+                Submit again to retry uploading missing photos and the
+                signature. A duplicate job card will not be created.
               </div>
+            )}
 
-              <input
-                type="range"
-                name="fuel_level_percent"
-                min="0"
-                max="100"
-                step="10"
-                value={form.fuel_level_percent}
-                onChange={handleChange}
-                disabled={Boolean(pendingJobCardId)}
-                className="w-full cursor-pointer accent-blue-600"
-              />
+            <form
+              onSubmit={handleSubmit}
+              className="space-y-5"
+            >
 
-              <div className="flex justify-between text-xs text-gray-500">
-                <span>0% (Empty)</span>
-                <span>50%</span>
-                <span>100% (Full)</span>
-              </div>
-            </div>
+              {/* CUSTOMER AND VEHICLE */}
 
-          </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
 
-          {/* VEHICLE ACCESSORIES */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="text-sm font-medium text-gray-700">
+                      Customer *
+                    </label>
 
-          <div>
-            <label className="mb-3 block text-sm font-medium text-gray-700">
-              Vehicle Accessories
-            </label>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            {[
-              
-              { key: 'stereo', label: 'Stereo' },
-              { key: 'speakers', label: 'Speakers' },
-              { key: 'spare_wheel', label: 'Spare Tyre / Wheel' },
-              { key: 'jack', label: 'Jack' },
-              { key: 'tool_kit', label: 'Tool Kit' },
-              { key: 'floor_mats', label: 'Floor Mats' },
-              { key: 'mirrors', label: 'Mirrors' },
-              { key: 'wheel_caps', label: 'Wheel Caps' },
-              { key: 'documents', label: 'Vehicle Documents' },
-              { key: 'first_aid_kit', label: 'First Aid Kit' },
-            ].map((item) => (
-                <label
-                  key={item.key}
-                  className="flex items-center gap-3 rounded-lg border p-3 text-sm text-gray-700"
-                >
-                  <input
-                    type="checkbox"
-                    checked={Boolean(
-                      form.accessory_checklist[item.key]
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCustomerForm((previous) => !previous)
+                        setCustomerFormError('')
+                      }}
+                      disabled={Boolean(pendingJobCardId)}
+                      className="flex items-center gap-1 text-sm font-medium text-blue-600 hover:text-blue-800 disabled:opacity-50"
+                    >
+                      <Plus size={14} />
+                      {showCustomerForm ? 'Cancel' : 'Add Customer'}
+                    </button>
+                  </div>
+
+                  <select
+                    name="customer"
+                    value={form.customer}
+                    onChange={handleChange}
+                    required
                     disabled={Boolean(pendingJobCardId)}
-                    onChange={(e) =>
-                      setForm((previous) => ({
-                        ...previous,
-                        accessory_checklist: {
-                          ...previous.accessory_checklist,
-                          [item.key]: e.target.checked,
-                        },
-                      }))
-                    }
-                    className="h-4 w-4 accent-blue-600"
-                  />
+                    className="w-full rounded-lg border px-3 py-2"
+                  >
+                    <option value="">Select customer</option>
 
-                  {item.label}
-                </label>
-              ))}
-            </div>
-            
-          </div>
+                    {customers
+                      .filter((customer) => customer.is_active)
+                      .map((customer) => (
+                        <option
+                          key={customer.id}
+                          value={customer.id}
+                        >
+                          {customer.name} - {customer.phone}
+                        </option>
+                      ))}
+                  </select>
 
-          {/* EXPECTED DELIVERY */}
+                  {showCustomerForm && (
+                    <div className="mt-3 space-y-3 rounded-lg border border-blue-200 bg-blue-50 p-3">
+                      <h4 className="text-sm font-semibold text-gray-800">
+                        New Customer
+                      </h4>
 
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">
-              Expected Delivery
-            </label>
+                      {customerFormError && (
+                        <p className="text-xs text-red-600">{customerFormError}</p>
+                      )}
 
-            <input
-              type="datetime-local"
-              name="expected_delivery_at"
-              value={form.expected_delivery_at}
-              onChange={handleChange}
-              disabled={Boolean(pendingJobCardId)}
-              className="w-full rounded-lg border px-3 py-2"
-            />
-          </div>
-
-          {/* VEHICLE PHOTOS */}
-
-          <div>
-            <div className="mb-3 flex items-center gap-2">
-              <Camera size={18} className="text-blue-600" />
-
-              <h3 className="font-semibold text-gray-800">
-                Vehicle Photos *
-              </h3>
-            </div>
-
-            <p className="mb-3 text-xs text-gray-500">
-              Select all four vehicle angles. Each photo is required.
-            </p>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-
-              {requiredPhotoTypes.map((item) => (
-                <div
-                  key={item.key}
-                  className="rounded-lg border p-3"
-                >
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
-                    {item.label} *
-                  </label>
-
-                  {compressingPhotos[item.key] ? (
-                    <div className="mb-3 flex h-40 flex-col items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-                      <RefreshCw size={28} className="animate-spin" />
-                      <span className="mt-2 text-sm font-medium">
-                        Processing photo...
-                      </span>
-                    </div>
-                  ) : photoPreviews[item.key] ? (
-                    <div className="relative mb-3">
-                      <img
-                        src={photoPreviews[item.key]}
-                        alt={item.label}
-                        className="h-40 w-full rounded-lg bg-gray-50 object-contain"
+                      <input
+                        name="name"
+                        value={customerForm.name}
+                        onChange={handleCustomerFormChange}
+                        required
+                        maxLength={150}
+                        placeholder="Customer name *"
+                        className="w-full rounded-lg border px-3 py-2 text-sm"
                       />
-                      <span className="absolute bottom-2 right-2 rounded-full bg-green-600 px-2 py-1 text-xs text-white">
-                        Ready
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="mb-3 flex h-40 flex-col items-center justify-center rounded-lg bg-gray-50 text-gray-400">
-                      <Camera size={32} />
-                      <span className="mt-2 text-sm">
-                        Capture or select photo
-                      </span>
+
+                      <input
+                        name="phone"
+                        value={customerForm.phone}
+                        onChange={handleCustomerFormChange}
+                        required
+                        placeholder="Phone number *"
+                        className="w-full rounded-lg border px-3 py-2 text-sm"
+                      />
+
+                      <input
+                        name="alternate_phone"
+                        value={customerForm.alternate_phone}
+                        onChange={handleCustomerFormChange}
+                        placeholder="Alternate phone (optional)"
+                        className="w-full rounded-lg border px-3 py-2 text-sm"
+                      />
+
+                      <input
+                        type="email"
+                        name="email"
+                        value={customerForm.email}
+                        onChange={handleCustomerFormChange}
+                        placeholder="Email (optional)"
+                        className="w-full rounded-lg border px-3 py-2 text-sm"
+                      />
+
+                      <textarea
+                        name="address"
+                        value={customerForm.address}
+                        onChange={handleCustomerFormChange}
+                        rows={2}
+                        placeholder="Address (optional)"
+                        className="w-full rounded-lg border px-3 py-2 text-sm"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() => handleCreateCustomer()}
+                        disabled={savingCustomer}
+                        className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                      >
+                        {savingCustomer ? 'Creating...' : 'Save Customer'}
+                      </button>
                     </div>
                   )}
 
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
+
+
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="text-sm font-medium text-gray-700">
+                      Vehicle *
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowVehicleForm((previous) => !previous)
+                        setVehicleFormError('')
+                      }}
+                      disabled={!form.customer || Boolean(pendingJobCardId)}
+                      className="flex items-center gap-1 text-sm font-medium text-blue-600 hover:text-blue-800 disabled:opacity-50"
+                    >
+                      <Plus size={14} />
+                      {showVehicleForm ? 'Cancel' : 'Add Vehicle'}
+                    </button>
+                  </div>
+
+                  <select
+                    name="vehicle"
+                    value={form.vehicle}
+                    onChange={handleChange}
+                    required
                     disabled={
-                      saving ||
-                      Boolean(pendingJobCardId) ||
-                      Object.values(compressingPhotos).some(Boolean)
+                      !form.customer || Boolean(pendingJobCardId)
                     }
-                    onChange={(e) =>
-                      handlePhotoChange(
-                        item.key,
-                        e.target.files?.[0] || null
-                      )
-                    }
-                    className="w-full text-sm"
+                    className="w-full rounded-lg border px-3 py-2 disabled:bg-gray-100"
+                  >
+                    <option value="">Select vehicle</option>
+
+                    {customerVehicles
+                      .filter((vehicle) => vehicle.is_active)
+                      .map((vehicle) => (
+                        <option
+                          key={vehicle.id}
+                          value={vehicle.id}
+                        >
+                          {vehicle.registration_number} - {vehicle.vehicle_model_name}
+                        </option>
+                      ))}
+                  </select>
+
+                  
+                  {showVehicleForm && (
+                    <div className="mt-3 space-y-3 rounded-lg border border-blue-200 bg-blue-50 p-3">
+                      <h4 className="text-sm font-semibold text-gray-800">
+                        New Vehicle
+                      </h4>
+
+                      {vehicleFormError && (
+                        <p className="text-xs text-red-600">{vehicleFormError}</p>
+                      )}
+
+                      <select
+                        name="vehicle_model"
+                        value={vehicleForm.vehicle_model}
+                        onChange={handleVehicleFormChange}
+                        required
+                        className="w-full rounded-lg border px-3 py-2 text-sm"
+                      >
+                        <option value="">Select make and model *</option>
+
+                        {vehicleModels.map((model) => (
+                          <option key={model.id} value={model.id}>
+                            {model.make_name} - {model.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      <input
+                        name="registration_number"
+                        value={vehicleForm.registration_number}
+                        onChange={handleVehicleFormChange}
+                        required
+                        maxLength={20}
+                        placeholder="Registration number * (e.g. KL10AB1234)"
+                        className="w-full rounded-lg border px-3 py-2 text-sm uppercase"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() => handleCreateVehicle()}
+                        disabled={savingVehicle || vehicleModels.length === 0}
+                        className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                      >
+                        {savingVehicle ? 'Creating...' : 'Save Vehicle'}
+                      </button>
+
+                      {vehicleModels.length === 0 && (
+                        <p className="text-xs text-amber-700">
+                          No active vehicle models are available. Add a vehicle model in Master Data first.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+
+                  {form.customer && customerVehicles.length === 0 && (
+                    <p className="mt-1 text-xs text-amber-600">
+                      No vehicles found for this customer.
+                    </p>
+                  )}
+                </div>
+
+                {/* ODOMETER */}
+
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-700">
+                    Odometer Reading (km) *
+                  </label>
+
+                  <input
+                    type="number"
+                    name="odometer_reading"
+                    min="0"
+                    value={form.odometer_reading}
+                    onChange={handleChange}
+                    required
+                    disabled={Boolean(pendingJobCardId)}
+                    className="w-full rounded-lg border px-3 py-2"
+                    placeholder="Enter current kilometer reading"
+                  />
+                </div>
+
+                {/* FUEL LEVEL */}
+
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <label className="text-sm font-medium text-gray-700">
+                      Fuel Level
+                    </label>
+
+                    <span className="rounded-lg bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
+                      {form.fuel_level_percent}%
+                    </span>
+                  </div>
+
+                  <input
+                    type="range"
+                    name="fuel_level_percent"
+                    min="0"
+                    max="100"
+                    step="10"
+                    value={form.fuel_level_percent}
+                    onChange={handleChange}
+                    disabled={Boolean(pendingJobCardId)}
+                    className="w-full cursor-pointer accent-blue-600"
                   />
 
-                  <p className="mt-2 text-xs text-gray-500">
-                    {photoFiles[item.key]?.name || 'No photo selected'}
+                  <div className="flex justify-between text-xs text-gray-500">
+                    <span>0% (Empty)</span>
+                    <span>50%</span>
+                    <span>100% (Full)</span>
+                  </div>
+                </div>
+
+              </div>
+
+              {/* VEHICLE ACCESSORIES */}
+
+              <div>
+                <label className="mb-3 block text-sm font-medium text-gray-700">
+                  Vehicle Accessories
+                </label>
+                <p className="mb-2 text-xs text-gray-500">
+                  Tick an item if it is present in the vehicle at the time of receiving.
+                  Unchecked items are recorded as absent.
+                </p>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                {[
+
+                  { key: 'stereo', label: 'Stereo' },
+                  { key: 'speakers', label: 'Speakers' },
+                  { key: 'spare_wheel', label: 'Spare Tyre / Wheel' },
+                  { key: 'jack', label: 'Jack' },
+                  { key: 'tool_kit', label: 'Tool Kit' },
+                  { key: 'floor_mats', label: 'Floor Mats' },
+                  { key: 'mirrors', label: 'Mirrors' },
+                  { key: 'wheel_caps', label: 'Wheel Caps' },
+                  { key: 'documents', label: 'Vehicle Documents' },
+                  { key: 'first_aid_kit', label: 'First Aid Kit' },
+                ].map((item) => (
+                    <label
+                      key={item.key}
+                      className="flex items-center gap-3 rounded-lg border p-3 text-sm text-gray-700"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(
+                          form.accessory_checklist[item.key]
+                        )}
+                        disabled={Boolean(pendingJobCardId)}
+                        onChange={(e) =>
+                          setForm((previous) => ({
+                            ...previous,
+                            accessory_checklist: {
+                              ...previous.accessory_checklist,
+                              [item.key]: e.target.checked,
+                            },
+                          }))
+                        }
+                        className="h-4 w-4 accent-blue-600"
+                      />
+
+                      {item.label}
+                    </label>
+                  ))}
+                </div>
+
+              </div>
+
+              {/* EXPECTED DELIVERY */}
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Expected Delivery
+                </label>
+
+                <input
+                  type="datetime-local"
+                  name="expected_delivery_at"
+                  value={form.expected_delivery_at}
+                  onChange={handleChange}
+                  disabled={Boolean(pendingJobCardId)}
+                  className="w-full rounded-lg border px-3 py-2"
+                />
+              </div>
+
+              {/* VEHICLE PHOTOS */}
+
+              <div>
+                <div className="mb-3 flex items-center gap-2">
+                  <Camera size={18} className="text-blue-600" />
+
+                  <h3 className="font-semibold text-gray-800">
+                    Vehicle Photos *
+                  </h3>
+                </div>
+
+                <p className="mb-3 text-xs text-gray-500">
+                  Select all four vehicle angles. Each photo is required.
+                </p>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+
+                  {requiredPhotoTypes.map((item) => (
+                    <div
+                      key={item.key}
+                      className="rounded-lg border p-3"
+                    >
+                      <label className="mb-2 block text-sm font-medium text-gray-700">
+                        {item.label} *
+                      </label>
+
+                      {compressingPhotos[item.key] ? (
+                        <div className="mb-3 flex h-40 flex-col items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                          <RefreshCw size={28} className="animate-spin" />
+                          <span className="mt-2 text-sm font-medium">
+                            Processing photo...
+                          </span>
+                        </div>
+                      ) : photoPreviews[item.key] ? (
+                        <div className="relative mb-3">
+                          <img
+                            src={photoPreviews[item.key]}
+                            alt={item.label}
+                            className="h-40 w-full rounded-lg bg-gray-50 object-contain"
+                          />
+                          <span className="absolute bottom-2 right-2 rounded-full bg-green-600 px-2 py-1 text-xs text-white">
+                            Ready
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="mb-3 flex h-40 flex-col items-center justify-center rounded-lg bg-gray-50 text-gray-400">
+                          <Camera size={32} />
+                          <span className="mt-2 text-sm">
+                            Capture or select photo
+                          </span>
+                        </div>
+                      )}
+
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        disabled={
+                          saving ||
+                          Boolean(pendingJobCardId) ||
+                          Object.values(compressingPhotos).some(Boolean)
+                        }
+                        onChange={(e) =>
+                          handlePhotoChange(
+                            item.key,
+                            e.target.files?.[0] || null
+                          )
+                        }
+                        className="w-full text-sm"
+                      />
+
+                      <p className="mt-2 text-xs text-gray-500">
+                        {photoFiles[item.key]?.name || 'No photo selected'}
+                      </p>
+                    </div>
+                  ))}
+
+                </div>
+
+                <p className="mt-3 text-sm text-gray-600">
+                  Photos selected:{' '}
+                  {
+                    requiredPhotoTypes.filter(
+                      (item) => photoFiles[item.key] instanceof File
+                    ).length
+                  } / 4
+                </p>
+              </div>
+
+              {/* CUSTOMER SIGNATURE */}
+
+              <div>
+                <div className="mb-3 flex items-center gap-2">
+                  <ClipboardList size={18} className="text-blue-600" />
+
+                  <h3 className="font-semibold text-gray-800">
+                    Customer Signature *
+                  </h3>
+                </div>
+
+                <p className="mb-3 text-xs text-gray-500">
+                  Customer signature confirms vehicle handover and the receiving details.
+                  It does not approve repair work or the estimate.
+                </p>
+
+                <SignaturePad
+                  onChange={setSignatureData}
+                  disabled={saving}
+                />
+              </div>
+
+              {/* CUSTOMER COMPLAINTS */}
+
+              <div className="space-y-4 rounded-xl border p-4">
+                <div>
+                  <h3 className="font-semibold text-gray-800">
+                    Customer Complaints *
+                  </h3>
+                  <p className="mt-1 text-xs text-gray-500">
+                    Select all complaints reported by the customer.
                   </p>
                 </div>
-              ))}
 
-            </div>
+                {/* SEARCH COMPLAINTS */}
 
-            <p className="mt-3 text-sm text-gray-600">
-              Photos selected:{' '}
-              {
-                requiredPhotoTypes.filter(
-                  (item) => photoFiles[item.key] instanceof File
-                ).length
-              } / 4
-            </p>
-          </div>
-
-          {/* CUSTOMER SIGNATURE */}
-
-          <div>
-            <div className="mb-3 flex items-center gap-2">
-              <ClipboardList size={18} className="text-blue-600" />
-
-              <h3 className="font-semibold text-gray-800">
-                Customer Signature *
-              </h3>
-            </div>
-
-            <p className="mb-3 text-xs text-gray-500">
-              Customer signature confirms vehicle handover and the receiving details.
-              It does not approve repair work or the estimate.
-            </p>
-
-            <SignaturePad
-              onChange={setSignatureData}
-              disabled={saving}
-            />
-          </div>
-
-          {/* CUSTOMER COMPLAINTS */}
-
-          <div className="space-y-4 rounded-xl border p-4">
-            <div>
-              <h3 className="font-semibold text-gray-800">
-                Customer Complaints *
-              </h3>
-              <p className="mt-1 text-xs text-gray-500">
-                Select all complaints reported by the customer.
-              </p>
-            </div>
-
-            {/* SEARCH COMPLAINTS */}
-
-            <input
-              type="text"
-              value={complaintSearch}
-              onChange={(e) => setComplaintSearch(e.target.value)}
-              disabled={Boolean(pendingJobCardId)}
-              placeholder="Search in English or Malayalam..."
-              className="w-full rounded-lg border px-3 py-2 text-sm"
-            />
-
-            {/* COMPLAINTS GROUPED BY CATEGORY */}
-
-            <div className="max-h-72 space-y-4 overflow-y-auto rounded-lg bg-gray-50 p-3">
-              {complaintCategories.map((category) => {
-                const categoryItems = complaintItems.filter((item) => {
-                  const matchesCategory =
-                    String(item.category) === String(category.id)
-
-                  const query = complaintSearch.trim().toLowerCase()
-
-                  const matchesSearch =
-                    !query ||
-                    item.name?.toLowerCase().includes(query) ||
-                    item.malayalam_name?.toLowerCase().includes(query) ||
-                    category.name?.toLowerCase().includes(query)
-
-                  return matchesCategory && matchesSearch
-                })
-
-                if (categoryItems.length === 0) return null
-
-                return (
-                  <div key={category.id}>
-                    <h4 className="mb-2 text-sm font-semibold text-gray-700">
-                      {category.name}
-                    </h4>
-
-                    <div className="space-y-2">
-                      {categoryItems.map((item) => {
-                        const checked = form.complaint_entries.some(
-                          (entry) =>
-                            Number(entry.complaint_item) === Number(item.id)
-                        )
-
-                        return (
-                          <label
-                            key={item.id}
-                            className="flex cursor-pointer items-start gap-3 rounded-lg border bg-white p-3"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={Boolean(pendingJobCardId)}
-                              onChange={() => toggleComplaint(item)}
-                              className="mt-1 h-4 w-4 accent-blue-600"
-                            />
-
-                            <span className="text-sm text-gray-700">
-                              <span className="block font-medium">
-                                {item.name}
-                              </span>
-
-                              {item.malayalam_name && (
-                                <span className="mt-1 block text-gray-500">
-                                  {item.malayalam_name}
-                                </span>
-                              )}
-                            </span>
-                          </label>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )
-              })}
-
-              {complaintItems.filter((item) => {
-                const query = complaintSearch.trim().toLowerCase()
-                const category = complaintCategories.find(
-                  (categoryItem) =>
-                    String(categoryItem.id) === String(item.category)
-                )
-
-                return (
-                  !query ||
-                  item.name?.toLowerCase().includes(query) ||
-                  item.malayalam_name?.toLowerCase().includes(query) ||
-                  category?.name?.toLowerCase().includes(query)
-                )
-              }).length === 0 && (
-                <p className="py-3 text-center text-sm text-gray-500">
-                  No matching complaints found.
-                </p>
-              )}
-            </div>
-
-            {/* CUSTOM COMPLAINT */}
-
-            <div>
-              <label className="mb-2 block text-sm font-medium text-gray-700">
-                Other Complaint
-              </label>
-
-              <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   type="text"
-                  value={customComplaint}
-                  onChange={(e) => setCustomComplaint(e.target.value)}
+                  value={complaintSearch}
+                  onChange={(e) => setComplaintSearch(e.target.value)}
                   disabled={Boolean(pendingJobCardId)}
-                  maxLength={200}
-                  placeholder="Enter another complaint..."
-                  className="min-w-0 flex-1 rounded-lg border px-3 py-2 text-sm"
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
-                      addCustomComplaint()
-                    }
-                  }}
+                  placeholder="Search in English or Malayalam..."
+                  className="w-full rounded-lg border px-3 py-2 text-sm"
                 />
 
-                <button
-                  type="button"
-                  onClick={addCustomComplaint}
-                  disabled={
-                    Boolean(pendingJobCardId) || !customComplaint.trim()
-                  }
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-                >
-                  Add Complaint
-                </button>
-              </div>
-            </div>
+                {/* COMPLAINTS GROUPED BY CATEGORY */}
 
-            {/* SELECTED COMPLAINTS */}
+                <div className="max-h-72 space-y-4 overflow-y-auto rounded-lg bg-gray-50 p-3">
+                  {complaintCategories.map((category) => {
+                    const categoryItems = complaintItems.filter((item) => {
+                      const matchesCategory =
+                        String(item.category) === String(category.id)
 
-            <div>
-              <h4 className="mb-2 text-sm font-semibold text-gray-700">
-                Selected Complaints (
-                {form.complaint_entries.length})
-              </h4>
+                      const query = complaintSearch.trim().toLowerCase()
 
-              {form.complaint_entries.length === 0 ? (
-                <p className="text-sm text-gray-500">
-                  No complaints selected yet.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {form.complaint_entries.map((entry, index) => {
-                    const selectedItem = entry.complaint_item
-                      ? complaintItems.find(
-                          (item) =>
-                            Number(item.id) === Number(entry.complaint_item)
-                        )
-                      : null
+                      const matchesSearch =
+                        !query ||
+                        item.name?.toLowerCase().includes(query) ||
+                        item.malayalam_name?.toLowerCase().includes(query) ||
+                        category.name?.toLowerCase().includes(query)
 
-                    const label = selectedItem
-                      ? `${selectedItem.name}${
-                          selectedItem.malayalam_name
-                            ? ` (${selectedItem.malayalam_name})`
-                            : ''
-                        }`
-                      : entry.custom_text
+                      return matchesCategory && matchesSearch
+                    })
+
+                    if (categoryItems.length === 0) return null
+
                     return (
-                      <div
-                        key={`${entry.complaint_item || 'custom'}-${index}`}
-                        className="flex items-center justify-between gap-3 rounded-lg border bg-blue-50 px-3 py-2"
-                      >
-                        <span className="text-sm text-gray-700">
-                          {label}
-                        </span>
+                      <div key={category.id}>
+                        <h4 className="mb-2 text-sm font-semibold text-gray-700">
+                          {category.name}
+                        </h4>
 
-                        {!pendingJobCardId && (
-                          <button
-                            type="button"
-                            onClick={() => removeComplaint(index)}
-                            className="text-sm font-medium text-red-600 hover:text-red-700"
-                          >
-                            Remove
-                          </button>
-                        )}
+                        <div className="space-y-2">
+                          {categoryItems.map((item) => {
+                            const checked = form.complaint_entries.some(
+                              (entry) =>
+                                Number(entry.complaint_item) === Number(item.id)
+                            )
+
+                            return (
+                              <label
+                                key={item.id}
+                                className="flex cursor-pointer items-start gap-3 rounded-lg border bg-white p-3"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={Boolean(pendingJobCardId)}
+                                  onChange={() => toggleComplaint(item)}
+                                  className="mt-1 h-4 w-4 accent-blue-600"
+                                />
+
+                                <span className="text-sm text-gray-700">
+                                  <span className="block font-medium">
+                                    {item.name}
+                                  </span>
+
+                                  {item.malayalam_name && (
+                                    <span className="mt-1 block text-gray-500">
+                                      {item.malayalam_name}
+                                    </span>
+                                  )}
+                                </span>
+                              </label>
+                            )
+                          })}
+                        </div>
                       </div>
                     )
                   })}
+
+                  {complaintItems.filter((item) => {
+                    const query = complaintSearch.trim().toLowerCase()
+                    const category = complaintCategories.find(
+                      (categoryItem) =>
+                        String(categoryItem.id) === String(item.category)
+                    )
+
+                    return (
+                      !query ||
+                      item.name?.toLowerCase().includes(query) ||
+                      item.malayalam_name?.toLowerCase().includes(query) ||
+                      category?.name?.toLowerCase().includes(query)
+                    )
+                  }).length === 0 && (
+                    <p className="py-3 text-center text-sm text-gray-500">
+                      No matching complaints found.
+                    </p>
+                  )}
                 </div>
-              )}
-            </div>
+
+                {/* CUSTOM COMPLAINT */}
+
+                <div>
+                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                    Other Complaint
+                  </label>
+
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      type="text"
+                      value={customComplaint}
+                      onChange={(e) => setCustomComplaint(e.target.value)}
+                      disabled={Boolean(pendingJobCardId)}
+                      maxLength={200}
+                      placeholder="Enter another complaint..."
+                      className="min-w-0 flex-1 rounded-lg border px-3 py-2 text-sm"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e?.preventDefault?.()
+                          addCustomComplaint()
+                        }
+                      }}
+                    />
+
+                    <button
+                      type="button"
+                      onClick={addCustomComplaint}
+                      disabled={
+                        Boolean(pendingJobCardId) || !customComplaint.trim()
+                      }
+                      className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      Add Complaint
+                    </button>
+                  </div>
+                </div>
+
+                {/* SELECTED COMPLAINTS */}
+
+                <div>
+                  <h4 className="mb-2 text-sm font-semibold text-gray-700">
+                    Selected Complaints (
+                    {form.complaint_entries.length})
+                  </h4>
+
+                  {form.complaint_entries.length === 0 ? (
+                    <p className="text-sm text-gray-500">
+                      No complaints selected yet.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {form.complaint_entries.map((entry, index) => {
+                        const selectedItem = entry.complaint_item
+                          ? complaintItems.find(
+                              (item) =>
+                                Number(item.id) === Number(entry.complaint_item)
+                            )
+                          : null
+
+                        const label = selectedItem
+                          ? `${selectedItem.name}${
+                              selectedItem.malayalam_name
+                                ? ` (${selectedItem.malayalam_name})`
+                                : ''
+                            }`
+                          : entry.custom_text
+                        return (
+                          <div
+                            key={`${entry.complaint_item || 'custom'}-${index}`}
+                            className="flex items-center justify-between gap-3 rounded-lg border bg-blue-50 px-3 py-2"
+                          >
+                            <span className="text-sm text-gray-700">
+                              {label}
+                            </span>
+
+                            {!pendingJobCardId && (
+                              <button
+                                type="button"
+                                onClick={() => removeComplaint(index)}
+                                className="text-sm font-medium text-red-600 hover:text-red-700"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+
+              {/* ADVISOR NOTES */}
+
+              <div>
+                <label className="mb-1 block text-sm font-medium text-gray-700">
+                  Advisor Notes
+                </label>
+
+                <textarea
+                  name="advisor_notes"
+                  value={form.advisor_notes}
+                  onChange={handleChange}
+                  rows="3"
+                  disabled={Boolean(pendingJobCardId)}
+                  className="w-full rounded-lg border px-3 py-2"
+                  placeholder="Enter initial customer complaints or receiving notes"
+                />
+              </div>
+
+              {/* SUBMIT */}
+
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {saving
+                  ? 'Saving...'
+                  : Object.values(compressingPhotos).some(Boolean)
+                    ? 'Preparing Photos...'
+                    : pendingJobCardId
+                      ? 'Retry Upload'
+                      : 'Create Job Card & Upload Photos'}
+              </button>
+
+            </form>
           </div>
+        </>
+      )}
 
+      {!isReceivingPage && (
+        <>
+          {/* JOB CARD LIST */}
 
-          {/* ADVISOR NOTES */}
-
-          <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">
-              Advisor Notes
-            </label>
-
-            <textarea
-              name="advisor_notes"
-              value={form.advisor_notes}
-              onChange={handleChange}
-              rows="3"
-              disabled={Boolean(pendingJobCardId)}
-              className="w-full rounded-lg border px-3 py-2"
-              placeholder="Enter initial customer complaints or receiving notes"
-            />
-          </div>
-
-          {/* SUBMIT */}
-
-          <button
-            type="submit"
-            disabled={saving}
-            className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-          >
-            {saving
-              ? 'Saving...'
-              : Object.values(compressingPhotos).some(Boolean)
-                ? 'Preparing Photos...'
-                : pendingJobCardId
-                  ? 'Retry Upload'
-                  : 'Create Job Card & Upload Photos'}
-          </button>
-
-        </form>
-      </div>
-
-      {/* JOB CARD LIST */}
-
-      <div className="rounded-xl border bg-white p-5 shadow-sm">
+          <div className="rounded-xl border bg-white p-5 shadow-sm">
 
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
 
@@ -1484,7 +1830,9 @@ function JobCardManagement() {
           </div>
         )}
 
-      </div>
+          </div>
+        </>
+      )}
     </div>
   )
 }

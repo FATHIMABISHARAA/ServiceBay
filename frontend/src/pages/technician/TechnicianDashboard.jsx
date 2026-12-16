@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import {
   AlertCircle,
   ClipboardList,
@@ -7,6 +7,7 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  Search,
   Wrench,
 } from 'lucide-react'
 import { useAuth } from '../../context/useAuth'
@@ -23,6 +24,8 @@ export default function TechnicianDashboard() {
   const [descriptions, setDescriptions] = useState({})
   const [savingId, setSavingId] = useState(null)
   const [success, setSuccess] = useState('')
+  const [searchTerm, setSearchTerm] = useState('')
+  const [expandedJobId, setExpandedJobId] = useState(null)
 
   const loadJobs = useCallback(async () => {
     setLoading(true)
@@ -95,6 +98,22 @@ export default function TechnicianDashboard() {
     user?.first_name ||
     user?.username ||
     'Technician'
+
+  const filteredJobs = jobs.filter((job) => {
+    const search = searchTerm.trim().toLowerCase()
+
+    if (!search) return true
+
+    return [
+      job.job_card_number,
+      job.vehicle_registration,
+      job.make_name,
+      job.vehicle_model_name,
+      job.status,
+    ].some((value) =>
+      String(value || '').toLowerCase().includes(search)
+    )
+  })
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -188,16 +207,14 @@ export default function TechnicianDashboard() {
           </button>
         </div>
 
+
         {loading ? (
           <div className="flex justify-center py-16 text-slate-500">
             <LoaderCircle className="animate-spin" size={28} />
           </div>
         ) : jobs.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-12 text-center">
-            <ClipboardList
-              size={36}
-              className="mx-auto text-slate-400"
-            />
+            <ClipboardList size={36} className="mx-auto text-slate-400" />
             <h3 className="mt-3 font-semibold text-slate-800">
               No active jobs
             </h3>
@@ -206,151 +223,230 @@ export default function TechnicianDashboard() {
             </p>
           </div>
         ) : (
-          <div className="grid gap-4 lg:grid-cols-2">
-            {jobs.map((job) => (
-              <article
-                key={job.id}
-                className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
-              >
-                <div className="border-b border-slate-100 p-4 sm:p-5">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-medium text-slate-500">
-                        Job card
-                      </p>
-                      <h3 className="mt-1 font-bold text-slate-900">
-                        {job.job_card_number}
-                      </h3>
-                    </div>
+          <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            {/* SEARCH */}
+            <div className="border-b border-slate-200 p-4">
+              <div className="relative max-w-md">
+                <Search
+                  size={18}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(event) => setSearchTerm(event.target.value)}
+                  placeholder="Search job card, registration, vehicle or status..."
+                  className="w-full rounded-lg border border-slate-300 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
 
-                    <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-                      {job.status}
-                    </span>
-                  </div>
+              <p className="mt-2 text-xs text-slate-500">
+                Showing {filteredJobs.length} of {jobs.length} workshop jobs
+              </p>
+            </div>
 
-                  <h4 className="mt-4 text-lg font-semibold text-slate-900">
-                    {job.vehicle_registration}
-                  </h4>
-                  <p className="text-sm text-slate-600">
-                    {job.make_name} {job.vehicle_model_name}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Odometer: {job.odometer_reading ?? 'Not available'}
-                  </p>
-                </div>
+            {/* TABLE */}
+            {filteredJobs.length === 0 ? (
+              <div className="px-5 py-12 text-center">
+                <p className="font-medium text-slate-700">
+                  No matching job cards found.
+                </p>
+                <p className="mt-1 text-sm text-slate-500">
+                  Try another search term.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[950px] text-left text-sm">
+                  <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Job Card</th>
+                      <th className="px-4 py-3 font-semibold">Vehicle</th>
+                      <th className="px-4 py-3 font-semibold">Odometer</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
+                      <th className="px-4 py-3 font-semibold">Complaints</th>
+                      <th className="px-4 py-3 font-semibold">Work Items</th>
+                      <th className="px-4 py-3 text-right font-semibold">Action</th>
+                    </tr>
+                  </thead>
 
-                <div className="space-y-4 p-4 sm:p-5">
-                  <section>
-                    <h5 className="text-sm font-semibold text-slate-800">
-                      Customer complaints
-                    </h5>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredJobs.map((job) => (
+                      <Fragment key={job.id}>
+                        <tr key={job.id} className="hover:bg-slate-50">
+                          <td className="whitespace-nowrap px-4 py-4 font-semibold text-slate-800">
+                            {job.job_card_number}
+                          </td>
 
-                    {job.complaints?.length ? (
-                      <ul className="mt-2 space-y-1">
-                        {job.complaints.map((complaint, index) => (
-                          <li
-                            key={complaint.id || index}
-                            className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700"
-                          >
-                            {complaint.complaint_name ||
-                              complaint.complaint_item_name ||
-                              complaint.description ||
-                              'Complaint'}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="mt-2 text-sm text-slate-500">
-                        No complaints recorded.
-                      </p>
-                    )}
-                  </section>
+                          <td className="px-4 py-4">
+                            <p className="font-medium text-slate-800">
+                              {job.vehicle_registration}
+                            </p>
+                            <p className="mt-1 text-xs text-slate-500">
+                              {job.make_name} {job.vehicle_model_name}
+                            </p>
+                          </td>
 
-                  <section>
-                    <h5 className="text-sm font-semibold text-slate-800">
-                      Existing work items
-                    </h5>
+                          <td className="whitespace-nowrap px-4 py-4 text-slate-600">
+                            {job.odometer_reading ?? 'Not available'}
+                          </td>
 
-                    {job.work_items?.length ? (
-                      <ul className="mt-2 space-y-2">
-                        {job.work_items.map((item) => (
-                          <li
-                            key={item.id}
-                            className="flex items-start justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-sm font-medium text-slate-800">
-                                {item.service_item_name ||
-                                  item.custom_label ||
-                                  'Technical finding'}
-                              </p>
-                              {item.custom_label && item.service_item_name && (
-                                <p className="mt-1 text-xs text-slate-500">
-                                  Finding: {item.custom_label}
-                                </p>
-                              )}
-                            </div>
-                            <span className="shrink-0 rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-700">
-                              {item.consent_status}
+                          <td className="px-4 py-4">
+                            <span className="inline-flex rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
+                              {job.status}
                             </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="mt-2 text-sm text-slate-500">
-                        No work items recorded yet.
-                      </p>
-                    )}
-                  </section>
+                          </td>
 
-                  <section className="border-t border-slate-100 pt-4">
-                    <label
-                      htmlFor={`finding-${job.id}`}
-                      className="text-sm font-semibold text-slate-800"
-                    >
-                      Report additional finding
-                    </label>
+                          <td className="px-4 py-4 text-slate-600">
+                            {job.complaints?.length || 0}
+                          </td>
 
-                    <textarea
-                      id={`finding-${job.id}`}
-                      rows={3}
-                      maxLength={200}
-                      value={descriptions[job.id] || ''}
-                      onChange={(event) =>
-                        setDescriptions((previous) => ({
-                          ...previous,
-                          [job.id]: event.target.value,
-                        }))
-                      }
-                      placeholder={`Describe the technical issue (5\u2013200 characters)`}
-                      className="mt-2 w-full rounded-xl border border-slate-300 p-3 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                    />
+                          <td className="px-4 py-4 text-slate-600">
+                            {job.work_items?.length || 0}
+                          </td>
 
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs text-slate-500">
-                        {(descriptions[job.id] || '').length}/200
-                      </span>
+                          <td className="px-4 py-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedJobId((previous) =>
+                                  previous === job.id ? null : job.id
+                                )
+                              }
+                              className="rounded-lg border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                            >
+                              {expandedJobId === job.id
+                                ? 'Hide Details'
+                                : 'View Details'}
+                            </button>
+                          </td>
+                        </tr>
 
-                      <button
-                        type="button"
-                        onClick={() => handleAddFinding(job.id)}
-                        disabled={savingId === job.id}
-                        className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-                      >
-                        {savingId === job.id ? (
-                          <LoaderCircle size={17} className="animate-spin" />
-                        ) : (
-                          <Plus size={17} />
+                        {expandedJobId === job.id && (
+                          <tr key={`${job.id}-details`}>
+                            <td colSpan={7} className="bg-slate-50 p-4 sm:p-6">
+                              <div className="grid gap-6 lg:grid-cols-2">
+                                {/* CUSTOMER COMPLAINTS */}
+                                <section>
+                                  <h4 className="font-semibold text-slate-800">
+                                    Customer Complaints
+                                  </h4>
+
+                                  {job.complaints?.length ? (
+                                    <ul className="mt-3 space-y-2">
+                                      {job.complaints.map((complaint, index) => (
+                                        <li
+                                          key={complaint.id || index}
+                                          className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700"
+                                        >
+                                          {complaint.complaint_name ||
+                                            complaint.complaint_item_name ||
+                                            complaint.description ||
+                                            'Complaint'}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  ) : (
+                                    <p className="mt-2 text-sm text-slate-500">
+                                      No complaints recorded.
+                                    </p>
+                                  )}
+                                </section>
+
+                                {/* EXISTING WORK ITEMS */}
+                                <section>
+                                  <h4 className="font-semibold text-slate-800">
+                                    Existing Work Items
+                                  </h4>
+
+                                  {job.work_items?.length ? (
+                                    <ul className="mt-3 space-y-2">
+                                      {job.work_items.map((item) => (
+                                        <li
+                                          key={item.id}
+                                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
+                                        >
+                                          <div>
+                                            <p className="text-sm font-medium text-slate-800">
+                                              {item.service_item_name ||
+                                                item.custom_label ||
+                                                'Technical finding'}
+                                            </p>
+
+                                            {item.custom_label && item.service_item_name && (
+                                              <p className="mt-1 text-xs text-slate-500">
+                                                Finding: {item.custom_label}
+                                              </p>
+                                            )}
+                                          </div>
+
+                                          <span className="rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-700">
+                                            {item.consent_status}
+                                          </span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  ) : (
+                                    <p className="mt-2 text-sm text-slate-500">
+                                      No work items recorded yet.
+                                    </p>
+                                  )}
+                                </section>
+
+                                {/* REPORT FINDING */}
+                                <section className="border-t border-slate-200 pt-5 lg:col-span-2">
+                                  <h4 className="font-semibold text-slate-800">
+                                    Report Additional Finding
+                                  </h4>
+
+                                  <textarea
+                                    id={`finding-${job.id}`}
+                                    rows={3}
+                                    maxLength={200}
+                                    value={descriptions[job.id] || ''}
+                                    onChange={(event) =>
+                                      setDescriptions((previous) => ({
+                                        ...previous,
+                                        [job.id]: event.target.value,
+                                      }))
+                                    }
+                                    placeholder="Describe the technical issue (5–200 characters)"
+                                    className="mt-3 w-full rounded-lg border border-slate-300 bg-white p-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                                  />
+
+                                  <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+                                    <span className="text-xs text-slate-500">
+                                      {(descriptions[job.id] || '').length}/200 characters
+                                    </span>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAddFinding(job.id)}
+                                      disabled={savingId === job.id}
+                                      className="flex min-h-10 items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                    >
+                                      {savingId === job.id ? (
+                                        <LoaderCircle size={17} className="animate-spin" />
+                                      ) : (
+                                        <Plus size={17} />
+                                      )}
+                                      Submit Finding
+                                    </button>
+                                  </div>
+                                </section>
+                              </div>
+                            </td>
+                          </tr>
                         )}
-                        Submit finding
-                      </button>
-                    </div>
-                  </section>
-                </div>
-              </article>
-            ))}
-          </div>
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
         )}
+
       </main>
     </div>
   )

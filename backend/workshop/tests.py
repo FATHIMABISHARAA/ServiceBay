@@ -250,7 +250,7 @@ class AuditLogAPITests(APITestCase):
             ).exists()
         )
 
-    
+
     def test_existing_audit_log_cannot_be_modified(self):
         self.audit_log.description = "Modified audit record"
 
@@ -265,7 +265,7 @@ class AuditLogAPITests(APITestCase):
             AuditLog.objects.filter(id=self.audit_log.id).exists()
         )
 
-    
+
     def test_audit_logs_cannot_be_bulk_updated(self):
         with self.assertRaises(ValueError):
             AuditLog.objects.filter(
@@ -473,6 +473,70 @@ class CustomerAPITests(APITestCase):
         )
 
         self.assertEqual(customer.created_by, self.admin)
+
+    def test_customer_search_by_name_and_phone(self):
+        Customer.objects.create(
+            name="Fathima Bishara",
+            phone="9123456780",
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        name_response = self.client.get(
+            self.url,
+            {"search": "Fathima"},
+        )
+
+        self.assertEqual(name_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(name_response.data), 1)
+        self.assertEqual(
+            name_response.data[0]["name"],
+            "Fathima Bishara",
+        )
+
+        phone_response = self.client.get(
+            self.url,
+            {"search": "9123456780"},
+        )
+
+        self.assertEqual(phone_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(phone_response.data), 1)
+        self.assertEqual(
+            phone_response.data[0]["name"],
+            "Fathima Bishara",
+        )
+
+    def test_customer_search_by_whatsapp_alternate_phone_and_code(self):
+        Customer.objects.create(
+            code="CUST-SEARCH-01",
+            name="Search Fields Customer",
+            phone="9000000001",
+            whatsapp_number="9000000002",
+            alternate_phone="9000000003",
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+        for search_term in (
+            "9000000002",
+            "9000000003",
+            "CUST-SEARCH-01",
+        ):
+            with self.subTest(search=search_term):
+                response = self.client.get(
+                    self.url,
+                    {"search": search_term},
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_200_OK,
+                )
+                self.assertEqual(len(response.data), 1)
+                self.assertEqual(
+                    response.data[0]["name"],
+                    "Search Fields Customer",
+                )
 class ServiceItemAPITests(APITestCase):
 
     def setUp(self):
@@ -2264,6 +2328,48 @@ class VehicleAPITests(APITestCase):
             "Maruti Suzuki",
         )
 
+    def test_vehicle_search_by_registration_number_normalized(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(
+            self.url,
+            {"search": "KL 10 AB 1234"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(
+            response.data[0]["registration_number"],
+            "KL10AB1234",
+        )
+
+    def test_vehicle_search_by_customer_make_and_model(self):
+        self.client.force_authenticate(user=self.admin)
+
+        search_cases = (
+            ("Vehicle Test Customer", 1),
+            ("9876500001", 1),
+            ("Maruti", 1),
+            ("Swift", 1),
+            ("Nonexistent", 0),
+        )
+
+        for search_term, expected_count in search_cases:
+            with self.subTest(search=search_term):
+                response = self.client.get(
+                    self.url,
+                    {"search": search_term},
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_200_OK,
+                )
+                self.assertEqual(
+                    len(response.data),
+                    expected_count,
+                )
+
 class JobCardAPITests(APITestCase):
 
     def setUp(self):
@@ -2345,6 +2451,48 @@ class JobCardAPITests(APITestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_advisor_can_save_job_card_accessory_checklist(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        accessories = {
+            "stereo": True,
+            "speakers": True,
+            "spare_wheel": False,
+            "jack": True,
+            "tool_kit": True,
+            "floor_mats": False,
+            "mirrors": True,
+            "wheel_caps": True,
+            "documents": False,
+            "first_aid_kit": True,
+        }
+
+        payload = {
+            **self.data,
+            "accessory_checklist": accessories,
+        }
+
+        response = self.client.post(
+            self.url,
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            response.data["accessory_checklist"],
+            accessories,
+        )
+
+        from .models import JobCard
+
+        job_card = JobCard.objects.get(id=response.data["id"])
+
+        self.assertEqual(
+            job_card.accessory_checklist,
+            accessories,
+        )
 
     def test_admin_can_list_job_cards(self):
         from .models import JobCard
@@ -3308,7 +3456,7 @@ class WorksheetAPITests(APITestCase):
                 "notes": "Customer approved work and linked part.",
                 "consent_channel": "PHONE",
                 "consenting_person": "Test Customer",
-            
+
             },
             format="json",
         )
@@ -3443,7 +3591,7 @@ class WorksheetAPITests(APITestCase):
                 event_type=ConsentLog.EventType.RECONSENT_REQUIRED,
             ).exists()
         )
-    
+
 
     def test_updating_pending_work_does_not_create_reconsent_log(self):
         self.client.force_authenticate(user=self.advisor)
@@ -3505,7 +3653,7 @@ class WorksheetAPITests(APITestCase):
             f"/api/workshop/job-cards/{self.job_card.id}/"
             f"{item_type}/{item_id}/consent/"
         )
-    
+
     def create_public_consent_request(self):
         self.client.force_authenticate(user=self.advisor)
 
@@ -4275,7 +4423,7 @@ class WorksheetAPITests(APITestCase):
                 "decision": "APPROVED",
                 "consent_channel": "PHONE",
                 "consenting_person": "Test Customer",
-                
+
             },
             format="json",
         )
@@ -4298,7 +4446,7 @@ class WorksheetAPITests(APITestCase):
             ConsentLog.objects.filter(pk=log.id).exists()
         )
 
-    
+
     def test_generate_estimate_includes_only_approved_items(self):
         self.client.force_authenticate(user=self.advisor)
 
@@ -4523,8 +4671,8 @@ class WorksheetAPITests(APITestCase):
             0,
         )
 
-    
-    
+
+
     def test_generate_estimate_creates_next_version_and_supersedes_previous(self):
         self.client.force_authenticate(user=self.advisor)
 
@@ -4656,8 +4804,8 @@ class WorksheetAPITests(APITestCase):
         with self.assertRaises(ValidationError):
             item.delete()
 
-        
-    
+
+
     def test_estimate_item_database_trigger_blocks_update(self):
         estimate = Estimate.objects.create(
             estimate_number="EST-DB-001",
@@ -4687,7 +4835,7 @@ class WorksheetAPITests(APITestCase):
         self.assertEqual(item.description, "General Service")
 
 
-        
+
     def test_estimate_item_database_trigger_blocks_delete(self):
         estimate = Estimate.objects.create(
             estimate_number="EST-DB-002",
@@ -4715,7 +4863,7 @@ class WorksheetAPITests(APITestCase):
             EstimateItem.objects.filter(pk=item.pk).exists()
         )
 
-        
+
     def test_estimate_can_transition_from_draft_to_sent(self):
         estimate = Estimate.objects.create(
             estimate_number="EST-STATUS-001",
@@ -4773,7 +4921,7 @@ class WorksheetAPITests(APITestCase):
             Estimate.Status.APPROVED,
         )
 
-    
+
     def test_estimate_database_trigger_blocks_total_update(self):
         estimate = Estimate.objects.create(
             estimate_number="EST-DB-001",
@@ -4808,7 +4956,7 @@ class WorksheetAPITests(APITestCase):
         estimate.refresh_from_db()
         self.assertEqual(estimate.status, Estimate.Status.APPROVED)
 
-    
+
     def test_estimate_generation_rejected_for_completed_job_card(self):
         self.client.force_authenticate(user=self.advisor)
 
@@ -5822,7 +5970,57 @@ class WorksheetAPITests(APITestCase):
                 consent_channel=ConsentLog.ConsentChannel.ONLINE,
             ).exists()
         )
-    
+
+    def test_cannot_add_service_work_item_before_receiving_is_complete(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        self.job_card.receiving_completed = False
+        self.job_card.save(update_fields=["receiving_completed"])
+
+        response = self.client.post(
+            self.work_url,
+            {
+                "service_item": self.service_item.id,
+                "quantity": "1.00",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertIn(
+            "Complete vehicle photos",
+            str(response.data),
+        )
+        self.assertFalse(
+            JobWorkItem.objects.filter(
+                job_card=self.job_card,
+            ).exists()
+        )
+
+    def test_cannot_generate_estimate_before_receiving_is_complete(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        self.job_card.receiving_completed = False
+        self.job_card.save(update_fields=["receiving_completed"])
+
+        response = self.client.post(
+            f"/api/workshop/job-cards/{self.job_card.id}/generate-estimate/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertIn(
+            "Complete vehicle receiving",
+            str(response.data),
+        )
+
 
 class ApplyServicePackageAPITests(APITestCase):
 
@@ -6153,4 +6351,154 @@ class ApplyServicePackageAPITests(APITestCase):
                 job_card=self.job_card,
             ).count(),
             0,
+        )
+
+
+
+class ReceivingCompletionAPITests(APITestCase):
+
+    def setUp(self):
+        User = get_user_model()
+
+        self.admin = User.objects.create_user(
+            username="receiving_admin",
+            password="TestPassword123!",
+            role="ADMIN",
+        )
+
+        self.customer = Customer.objects.create(
+            name="Receiving Test Customer",
+            phone="9876500099",
+        )
+
+        self.make = VehicleMake.objects.create(
+            name="Receiving Test Make",
+        )
+
+        self.vehicle_model = VehicleModel.objects.create(
+            make=self.make,
+            name="Receiving Test Model",
+            vehicle_segment="HATCHBACK",
+        )
+
+        self.vehicle = Vehicle.objects.create(
+            customer=self.customer,
+            vehicle_model=self.vehicle_model,
+            registration_number="KL10RC1234",
+        )
+
+        self.job_card = JobCard.objects.create(
+            job_card_number="JC-RECEIVING-001",
+            customer=self.customer,
+            vehicle=self.vehicle,
+            odometer_reading=10000,
+            created_by=self.admin,
+            receiving_completed=False,
+        )
+
+        self.url = (
+            f"/api/workshop/job-cards/"
+            f"{self.job_card.id}/complete-receiving/"
+        )
+
+        self.client.force_authenticate(user=self.admin)
+
+    def make_image(self, filename):
+        image_buffer = BytesIO()
+
+        Image.new(
+            "RGB",
+            (100, 100),
+            color="white",
+        ).save(image_buffer, format="PNG")
+
+        image_buffer.seek(0)
+
+        return SimpleUploadedFile(
+            filename,
+            image_buffer.getvalue(),
+            content_type="image/png",
+        )
+
+    def add_required_receiving_data(self):
+        self.job_card.signature = self.make_image(
+            "customer-signature.png"
+        )
+        self.job_card.save(update_fields=["signature"])
+
+        for photo_type in ["FRONT", "REAR", "LEFT", "RIGHT"]:
+            JobPhoto.objects.create(
+                job_card=self.job_card,
+                photo=self.make_image(
+                    f"{photo_type.lower()}.png"
+                ),
+                photo_type=photo_type,
+                uploaded_by=self.admin,
+            )
+
+        JobComplaint.objects.create(
+            job_card=self.job_card,
+            complaint_name="Engine noise",
+            created_by=self.admin,
+        )
+
+    def test_receiving_completion_rejects_missing_requirements(self):
+        response = self.client.post(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.job_card.refresh_from_db()
+
+        self.assertFalse(self.job_card.receiving_completed)
+
+        self.assertIn("photos", response.data)
+        self.assertIn("signature", response.data)
+        self.assertIn("complaints", response.data)
+
+    def test_receiving_completion_succeeds_with_all_requirements(self):
+        self.add_required_receiving_data()
+
+        response = self.client.post(self.url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.job_card.refresh_from_db()
+
+        self.assertTrue(self.job_card.receiving_completed)
+        self.assertTrue(response.data["receiving_completed"])
+
+    def test_repeated_receiving_completion_is_idempotent(self):
+        self.add_required_receiving_data()
+
+        first_response = self.client.post(self.url)
+        second_response = self.client.post(self.url)
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(
+            JobPhoto.objects.filter(
+                job_card=self.job_card,
+            ).count(),
+            4,
+        )
+
+        self.assertEqual(
+            JobComplaint.objects.filter(
+                job_card=self.job_card,
+            ).count(),
+            1,
         )

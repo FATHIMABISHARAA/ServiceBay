@@ -42,6 +42,7 @@ from .views import (
     VehicleListCreateView,
     VehicleDetailView,
     VehicleDeleteView,
+    CompleteJobCardReceivingView,
     JobCardListCreateView,
     JobCardDetailView,
     JobPhotoListCreateView,
@@ -317,6 +318,12 @@ urlpatterns = [
         JobPhotoListCreateView.as_view(),
         name="job-card-photos",
     ),
+    path(
+        "job-cards/<int:job_card_id>/complete-receiving/",
+        CompleteJobCardReceivingView.as_view(),
+        name="job-card-complete-receiving",
+    ),
+
     path(
         "job-cards/<int:job_card_id>/work-items/",
         JobWorkItemListCreateView.as_view(),

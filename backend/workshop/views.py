@@ -16,7 +16,7 @@ from io import BytesIO
 from xml.sax.saxutils import escape
 from django.http import FileResponse
 from datetime import timedelta
-from django.db.models import Max, Prefetch
+from django.db.models import Max, Prefetch, Q
 from django.urls import reverse
 from django.utils import timezone
 from reportlab.lib import colors
@@ -144,9 +144,23 @@ class CustomerListCreateView(generics.ListCreateAPIView):
         is_deleted=False
     ).order_by("-created_at")
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        search = self.request.query_params.get("search", "").strip()
+
+        if search:
+            queryset = queryset.filter(
+                Q(name__icontains=search)
+                | Q(phone__icontains=search)
+                | Q(whatsapp_number__icontains=search)
+                | Q(alternate_phone__icontains=search)
+                | Q(code__icontains=search)
+            )
+
+        return queryset
+
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
-
 
 class CustomerDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = CustomerSerializer
@@ -168,6 +182,7 @@ class CustomerDeleteView(generics.DestroyAPIView):
         instance.is_deleted = True
         instance.is_active = False
         instance.save(update_fields=["is_deleted", "is_active", "updated_at"])
+
 class VehicleListCreateView(generics.ListCreateAPIView):
     serializer_class = VehicleSerializer
     permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
@@ -180,9 +195,29 @@ class VehicleListCreateView(generics.ListCreateAPIView):
         "vehicle_model__make",
     ).order_by("registration_number")
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        search = self.request.query_params.get("search", "").strip()
+
+        if search:
+            normalized_search = (
+                search.upper()
+                .replace(" ", "")
+                .replace("-", "")
+            )
+
+            queryset = queryset.filter(
+                Q(registration_number__icontains=normalized_search)
+                | Q(customer__name__icontains=search)
+                | Q(customer__phone__icontains=search)
+                | Q(vehicle_model__name__icontains=search)
+                | Q(vehicle_model__make__name__icontains=search)
+            )
+
+        return queryset
+
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
-
 
 class VehicleDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = VehicleSerializer
@@ -460,11 +495,17 @@ class VehicleModelListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         user = self.request.user
 
-        if not user.is_superuser and user.role != "ADMIN":
-            raise PermissionDenied("Admin access required.")
+        if (
+            not user.is_superuser
+            and user.role not in ["ADMIN", "ADVISOR"]
+        ):
+            raise PermissionDenied(
+                "Admin or Advisor access required."
+            )
 
         return VehicleModel.objects.filter(
-            is_deleted=False
+            is_deleted=False,
+            is_active=True,
         ).select_related(
             "make"
         ).order_by("make__name", "name")
@@ -1012,7 +1053,10 @@ class JobCardListCreateView(generics.ListCreateAPIView):
     ).order_by("-received_at")
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        serializer.save(
+            created_by=self.request.user,
+            receiving_completed=False,
+        )
 
 class JobCardDetailView(generics.RetrieveUpdateAPIView):
 
@@ -1052,7 +1096,72 @@ class JobPhotoListCreateView(generics.ListCreateAPIView):
             job_card=self.get_job_card(),
             uploaded_by=self.request.user,
         )
+
+class CompleteJobCardReceivingView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def post(self, request, job_card_id):
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            if job_card.receiving_completed:
+                return Response({
+                    "message": "Receiving is already complete.",
+                    "receiving_completed": True,
+                })
+
+            required_photo_types = {
+                JobPhoto.PhotoType.FRONT,
+                JobPhoto.PhotoType.REAR,
+                JobPhoto.PhotoType.LEFT,
+                JobPhoto.PhotoType.RIGHT,
+            }
+
+            uploaded_photo_types = set(
+                job_card.photos
+                .exclude(photo="")
+                .values_list("photo_type", flat=True)
+            )
+
+            missing_photos = sorted(
+                required_photo_types - uploaded_photo_types
+            )
+
+            errors = {}
+
+            if missing_photos:
+                errors["photos"] = [
+                    f"Missing required vehicle photos: {', '.join(missing_photos)}."
+                ]
+
+            if not job_card.signature:
+                errors["signature"] = [
+                    "Customer signature is required."
+                ]
+
+            if not job_card.complaints.exists():
+                errors["complaints"] = [
+                    "At least one customer complaint is required."
+                ]
+
+            if errors:
+                raise ValidationError(errors)
+
+            job_card.receiving_completed = True
+            job_card.save(update_fields=["receiving_completed"])
+
+        return Response({
+            "message": "Vehicle receiving completed successfully.",
+            "receiving_completed": True,
+        })
 def validate_worksheet_job_card(job_card):
+    if not job_card.receiving_completed:
+        raise ValidationError(
+            "Complete vehicle photos, customer signature, and complaints before starting the worksheet."
+        )
     allowed_statuses = [
         JobCard.Status.RECEIVED,
         JobCard.Status.WORKSHEET,
@@ -1138,6 +1247,13 @@ class TechnicianFindingCreateView(APIView):
             )
 
             validate_worksheet_job_card(job_card)
+            if job_card.technician_status not in [
+                JobCard.TechnicianStatus.NOT_STARTED,
+                JobCard.TechnicianStatus.IN_PROGRESS,
+            ]:
+                raise PermissionDenied(
+                    "Technician findings cannot be added after submission."
+                )
 
             existing = job_card.work_items.aggregate(
                 max_round=Max("round_number"),
@@ -1160,6 +1276,15 @@ class TechnicianFindingCreateView(APIView):
                 sort_order=(existing["max_sort"] or 0) + 1,
             )
 
+            if (
+                job_card.technician_status
+                == JobCard.TechnicianStatus.NOT_STARTED
+            ):
+                job_card.technician_status = (
+                    JobCard.TechnicianStatus.IN_PROGRESS
+                )
+                job_card.save(update_fields=["technician_status"])
+
             record_audit_log(
                 actor=request.user,
                 action="TECHNICIAN_FINDING_ADDED",
@@ -1175,7 +1300,8 @@ class TechnicianFindingCreateView(APIView):
         return Response(
             TechnicianFindingSerializer(finding).data,
             status=status.HTTP_201_CREATED,
-        )   
+        )  
+     
 class JobWorkItemListCreateView(generics.ListCreateAPIView):
 
     serializer_class = JobWorkItemSerializer
@@ -1195,7 +1321,7 @@ class JobWorkItemListCreateView(generics.ListCreateAPIView):
             "service_item",
         ).order_by("created_at")
 
-    
+
     def perform_create(self, serializer):
         with transaction.atomic():
             job_card = get_object_or_404(
@@ -1446,7 +1572,7 @@ class AdvisorReviewTechnicianFindingView(APIView):
             validate_worksheet_job_card(job_card)
 
             item = get_object_or_404(
-                JobWorkItem.objects.select_for_update().select_related(
+                JobWorkItem.objects.select_for_update(of=("self",)).select_related(
                     "added_by",
                     "service_item",
                 ),
@@ -2184,6 +2310,7 @@ class ConsentRequestCreateView(APIView):
 
 
 class PublicConsentRequestDetailView(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
 
     @staticmethod
@@ -2643,7 +2770,7 @@ class PublicConsentRequestDetailView(APIView):
             "completed_at": consent_request.completed_at,
         })
 
-    
+
 
 class EstimateGenerateView(APIView):
     permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
@@ -2654,6 +2781,10 @@ class EstimateGenerateView(APIView):
                 JobCard.objects.select_for_update(),
                 pk=job_card_id,
             )
+            if not job_card.receiving_completed:
+                raise ValidationError(
+                    "Complete vehicle receiving before generating an estimate."
+                )
             if job_card.status not in [
                 JobCard.Status.RECEIVED,
                 JobCard.Status.WORKSHEET,
@@ -3362,7 +3493,7 @@ class PublicEstimateDetailView(APIView):
             status=status.HTTP_200_OK,
         )
 
-    
+
     def post(self, request, public_token):
         decision = request.data.get("decision")
         notes = request.data.get("notes", "")

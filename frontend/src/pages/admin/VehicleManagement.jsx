@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   Plus,
   Pencil,
@@ -34,14 +34,18 @@ export default function VehicleManagement() {
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
 
-  async function loadData() {
+  const loadData = useCallback(async (searchTerm = '') => {
     setLoading(true)
     setError('')
 
     try {
       const [vehicleResponse, customerResponse, modelResponse] =
         await Promise.all([
-          api.get('/workshop/vehicles/'),
+          api.get('/workshop/vehicles/', {
+            params: searchTerm.trim()
+              ? { search: searchTerm.trim() }
+              : {},
+          }),
           api.get('/workshop/customers/'),
           api.get('/workshop/vehicle-models/'),
         ])
@@ -71,21 +75,20 @@ export default function VehicleManagement() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
 
-    useEffect(() => {
-      let cancelled = false
+  // Search vehicles with a short delay
+  useEffect(() => {
+    const timeoutId = setTimeout(() => {
+      loadData(search)
+    }, 300)
 
-      Promise.resolve().then(() => {
-        if (!cancelled) {
-          loadData()
-        }
-      })
+    return () => clearTimeout(timeoutId)
+  }, [search, loadData])
 
-      return () => {
-        cancelled = true
-      }
-    }, [])
+
+
+
 
   function handleChange(event) {
     const { name, value, type, checked } = event.target
@@ -216,20 +219,7 @@ export default function VehicleManagement() {
     }
   }
 
-  const filteredVehicles = vehicles.filter((vehicle) => {
-    const text = [
-      vehicle.registration_number,
-      vehicle.customer_name,
-      vehicle.customer_phone,
-      vehicle.make_name,
-      vehicle.vehicle_model_name,
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase()
 
-    return text.includes(search.toLowerCase())
-  })
 
   const activeCustomers = customers.filter(
     (customer) => customer.is_active
@@ -437,7 +427,7 @@ export default function VehicleManagement() {
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search registration, customer or model..."
+              placeholder="Search by registration, customer, phone, make or model..."
               className="w-full rounded-lg border border-slate-300 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-blue-500"
             />
           </div>
@@ -447,7 +437,7 @@ export default function VehicleManagement() {
           <div className="p-10 text-center text-sm text-slate-500">
             Loading vehicles...
           </div>
-        ) : filteredVehicles.length === 0 ? (
+        ) : vehicles.length === 0 ? (
           <EmptyState text="No vehicles found." />
         ) : (
           <div className="overflow-x-auto">
@@ -464,7 +454,7 @@ export default function VehicleManagement() {
               </thead>
 
               <tbody className="divide-y divide-slate-100">
-                {filteredVehicles.map((vehicle) => (
+                {vehicles.map((vehicle) => (
                   <tr key={vehicle.id} className="hover:bg-slate-50">
                     <td className="px-6 py-4 font-semibold text-slate-800">
                       {vehicle.registration_number}

@@ -155,6 +155,15 @@ class AuditLog(models.Model):
         ESTIMATE_DECIDED = "ESTIMATE_DECIDED", "Estimate Decided"
         CALLBACK_REQUESTED = "CALLBACK_REQUESTED", "Callback Requested"
 
+        TECHNICIAN_WORK_SUBMITTED = (
+            "TECHNICIAN_WORK_SUBMITTED",
+            "Technician Work Submitted",
+        )
+        TECHNICIAN_WORK_REVIEWED = (
+            "TECHNICIAN_WORK_REVIEWED",
+            "Technician Work Reviewed",
+        )
+
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -1262,7 +1271,9 @@ class JobCard(models.Model):
         null=True,
         blank=True,
     )
-
+    receiving_completed = models.BooleanField(
+        default=True,
+    )
     received_at = models.DateTimeField(
         auto_now_add=True,
     )
@@ -1287,6 +1298,43 @@ class JobCard(models.Model):
     )
 
     advisor_notes = models.TextField(
+        blank=True,
+    )
+    class TechnicianStatus(models.TextChoices):
+        NOT_STARTED = "NOT_STARTED", "Not Started"
+        IN_PROGRESS = "IN_PROGRESS", "In Progress"
+        SUBMITTED = "SUBMITTED", "Submitted"
+        REVIEWED = "REVIEWED", "Reviewed"
+
+    technician_status = models.CharField(
+        max_length=20,
+        choices=TechnicianStatus.choices,
+        default=TechnicianStatus.NOT_STARTED,
+    )
+
+    technician_submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="submitted_technician_job_cards",
+    )
+
+    technician_submitted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    technician_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_technician_job_cards",
+    )
+
+    technician_reviewed_at = models.DateTimeField(
+        null=True,
         blank=True,
     )
 
