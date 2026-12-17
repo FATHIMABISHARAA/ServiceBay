@@ -40,6 +40,7 @@ from .models import (
     ConsentLog,
     Estimate,
     EstimateDecisionLog,
+    EstimateItemDecisionLog,
     EstimateComplaint,
 
     EstimateItem,
@@ -1194,14 +1195,14 @@ class VehicleModelAPITests(APITestCase):
             "i20 N Line",
         )
 
-    def test_advisor_cannot_view_vehicle_models(self):
+    def test_advisor_can_view_vehicle_models(self):
         self.client.force_authenticate(user=self.advisor)
 
         response = self.client.get(self.url)
 
         self.assertEqual(
             response.status_code,
-            status.HTTP_403_FORBIDDEN,
+            status.HTTP_200_OK,
         )
 
     def test_technician_cannot_view_vehicle_models(self):
@@ -4447,11 +4448,11 @@ class WorksheetAPITests(APITestCase):
         )
 
 
-    def test_generate_estimate_includes_only_approved_items(self):
+    def test_generate_estimate_includes_pending_and_approved_items(self):
         self.client.force_authenticate(user=self.advisor)
 
         # Approved work item
-        JobWorkItem.objects.create(
+        approved_work_item = JobWorkItem.objects.create(
             job_card=self.job_card,
             service_item=self.service_item,
             quantity="2.00",
@@ -4461,8 +4462,8 @@ class WorksheetAPITests(APITestCase):
             consent_status=JobWorkItem.ConsentStatus.APPROVED,
         )
 
-        # Pending work item - must be excluded
-        JobWorkItem.objects.create(
+        # Pending work item - must also be included
+        pending_work_item = JobWorkItem.objects.create(
             job_card=self.job_card,
             service_item=self.service_item,
             quantity="1.00",
@@ -4473,7 +4474,7 @@ class WorksheetAPITests(APITestCase):
         )
 
         # Approved part item
-        JobPartItem.objects.create(
+        approved_part_item = JobPartItem.objects.create(
             job_card=self.job_card,
             part=self.part,
             quantity="2.00",
@@ -4483,8 +4484,8 @@ class WorksheetAPITests(APITestCase):
             consent_status=JobPartItem.ConsentStatus.APPROVED,
         )
 
-        # Pending part item - must be excluded
-        JobPartItem.objects.create(
+        # Pending part item - must also be included
+        pending_part_item = JobPartItem.objects.create(
             job_card=self.job_card,
             part=self.part,
             quantity="1.00",
@@ -4500,23 +4501,52 @@ class WorksheetAPITests(APITestCase):
 
         self.assertEqual(response.status_code, 201)
 
-        self.assertEqual(response.data["subtotal"], "1700.00")
+        self.assertEqual(response.data["subtotal"], "2550.00")
         self.assertEqual(response.data["discount_total"], "80.00")
-        self.assertEqual(response.data["tax_total"], "291.60")
-        self.assertEqual(response.data["grand_total"], "1911.60")
+        self.assertEqual(response.data["tax_total"], "444.60")
+        self.assertEqual(response.data["grand_total"], "2914.60")
 
-        self.assertEqual(len(response.data["items"]), 2)
+        self.assertEqual(len(response.data["items"]), 4)
 
         self.assertEqual(
             Estimate.objects.filter(job_card=self.job_card).count(),
             1,
         )
 
-        self.assertEqual(
+        estimate_items = list(
             EstimateItem.objects.filter(
                 estimate__job_card=self.job_card
-            ).count(),
-            2,
+            ).order_by("id")
+        )
+
+        self.assertEqual(len(estimate_items), 4)
+
+        work_estimate_items = [
+            item for item in estimate_items
+            if item.item_type == "WORK"
+        ]
+
+        part_estimate_items = [
+            item for item in estimate_items
+            if item.item_type == "PART"
+        ]
+
+        self.assertEqual(
+            {item.job_work_item_id for item in work_estimate_items},
+            {approved_work_item.id, pending_work_item.id},
+        )
+
+        self.assertEqual(
+            {item.job_part_item_id for item in part_estimate_items},
+            {approved_part_item.id, pending_part_item.id},
+        )
+
+        self.assertTrue(
+            all(item.job_part_item_id is None for item in work_estimate_items)
+        )
+
+        self.assertTrue(
+            all(item.job_work_item_id is None for item in part_estimate_items)
         )
 
     def test_generate_estimate_saves_complaint_snapshots(self):
@@ -4647,10 +4677,10 @@ class WorksheetAPITests(APITestCase):
             "എഞ്ചിൻ ശബ്ദം",
         )
 
-    def test_generate_estimate_fails_without_approved_items(self):
+    def test_generate_estimate_includes_pending_items_without_prior_approval(self):
         self.client.force_authenticate(user=self.advisor)
 
-        JobWorkItem.objects.create(
+        work_item = JobWorkItem.objects.create(
             job_card=self.job_card,
             service_item=self.service_item,
             quantity="1.00",
@@ -4664,14 +4694,30 @@ class WorksheetAPITests(APITestCase):
             f"/api/workshop/job-cards/{self.job_card.id}/generate-estimate/"
         )
 
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        estimate = Estimate.objects.get(job_card=self.job_card)
+
+        self.assertEqual(estimate.items.count(), 1)
+
+        estimate_item = estimate.items.get()
 
         self.assertEqual(
-            Estimate.objects.filter(job_card=self.job_card).count(),
+            estimate_item.job_work_item,
+            work_item,
+        )
+        self.assertEqual(
+            estimate_item.item_type,
+            "WORK",
+        )
+        self.assertEqual(
+            work_item.consent_status,
+            JobWorkItem.ConsentStatus.PENDING,
+        )
+        self.assertEqual(
+            estimate_item.decision_logs.count(),
             0,
         )
-
-
 
     def test_generate_estimate_creates_next_version_and_supersedes_previous(self):
         self.client.force_authenticate(user=self.advisor)
@@ -5111,12 +5157,45 @@ class WorksheetAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_customer_can_approve_sent_estimate(self):
+    
+    def create_public_estimate_with_work_item(self, estimate_number):
         estimate = Estimate.objects.create(
-            estimate_number="EST-PUBLIC-APPROVE",
+            estimate_number=estimate_number,
             job_card=self.job_card,
             created_by=self.advisor,
             status=Estimate.Status.SENT,
+        )
+
+        work_item = JobWorkItem.objects.create(
+            job_card=self.job_card,
+            service_item=self.service_item,
+            quantity="1.00",
+            labour_rate="500.00",
+            discount_amount="0.00",
+            tax_percentage="18.00",
+            consent_status=JobWorkItem.ConsentStatus.PENDING,
+        )
+
+        estimate_item = EstimateItem.objects.create(
+            estimate=estimate,
+            job_work_item=work_item,
+            item_type=EstimateItem.ItemType.WORK,
+            description="Engine Oil Change",
+            quantity="1.00",
+            unit_price="500.00",
+            discount_amount="0.00",
+            tax_percentage="18.00",
+            tax_amount="90.00",
+            line_total="590.00",
+        )
+
+        return estimate, work_item, estimate_item
+
+    def test_customer_can_approve_sent_estimate_item(self):
+        estimate, work_item, estimate_item = (
+            self.create_public_estimate_with_work_item(
+                "EST-PUBLIC-APPROVE"
+            )
         )
 
         response = self.client.post(
@@ -5124,22 +5203,49 @@ class WorksheetAPITests(APITestCase):
                 "public-estimate-detail",
                 kwargs={"public_token": estimate.public_token},
             ),
-            {"decision": "APPROVED"},
+            {
+                "item_id": estimate_item.id,
+                "decision": "APPROVED",
+                "customer_name": "Worksheet Customer",
+                "notes": "Please proceed.",
+            },
             format="json",
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         estimate.refresh_from_db()
+        work_item.refresh_from_db()
+
         self.assertEqual(estimate.status, Estimate.Status.APPROVED)
+        self.assertEqual(
+            work_item.consent_status,
+            JobWorkItem.ConsentStatus.APPROVED,
+        )
 
+        self.assertTrue(
+            EstimateItemDecisionLog.objects.filter(
+                estimate_item=estimate_item,
+                decision="APPROVED",
+                customer_name="Worksheet Customer",
+            ).exists()
+        )
 
-    def test_customer_can_decline_sent_estimate(self):
-        estimate = Estimate.objects.create(
-            estimate_number="EST-PUBLIC-DECLINE",
-            job_card=self.job_card,
-            created_by=self.advisor,
-            status=Estimate.Status.SENT,
+        self.assertTrue(
+            ConsentLog.objects.filter(
+                job_card=self.job_card,
+                work_item=work_item,
+                decision="APPROVED",
+                consent_channel=ConsentLog.ConsentChannel.ONLINE,
+                consenting_person="Worksheet Customer",
+            ).exists()
+        )
+
+    def test_customer_can_decline_sent_estimate_item(self):
+        estimate, work_item, estimate_item = (
+            self.create_public_estimate_with_work_item(
+                "EST-PUBLIC-DECLINE"
+            )
         )
 
         response = self.client.post(
@@ -5147,22 +5253,30 @@ class WorksheetAPITests(APITestCase):
                 "public-estimate-detail",
                 kwargs={"public_token": estimate.public_token},
             ),
-            {"decision": "DECLINED"},
+            {
+                "item_id": estimate_item.id,
+                "decision": "DECLINED",
+                "customer_name": "Worksheet Customer",
+            },
             format="json",
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         estimate.refresh_from_db()
+        work_item.refresh_from_db()
+
         self.assertEqual(estimate.status, Estimate.Status.DECLINED)
+        self.assertEqual(
+            work_item.consent_status,
+            JobWorkItem.ConsentStatus.DECLINED,
+        )
 
-
-    def test_customer_cannot_decide_estimate_twice(self):
-        estimate = Estimate.objects.create(
-            estimate_number="EST-PUBLIC-REPEAT",
-            job_card=self.job_card,
-            created_by=self.advisor,
-            status=Estimate.Status.SENT,
+    def test_customer_cannot_decide_estimate_item_twice(self):
+        estimate, work_item, estimate_item = (
+            self.create_public_estimate_with_work_item(
+                "EST-PUBLIC-REPEAT"
+            )
         )
 
         url = reverse(
@@ -5170,23 +5284,41 @@ class WorksheetAPITests(APITestCase):
             kwargs={"public_token": estimate.public_token},
         )
 
+        payload = {
+            "item_id": estimate_item.id,
+            "decision": "APPROVED",
+            "customer_name": "Worksheet Customer",
+        }
+
         first_response = self.client.post(
             url,
-            {"decision": "APPROVED"},
+            payload,
             format="json",
         )
+
+        payload["decision"] = "DECLINED"
 
         second_response = self.client.post(
             url,
-            {"decision": "DECLINED"},
+            payload,
             format="json",
         )
 
-        self.assertEqual(first_response.status_code, status.HTTP_200_OK)
-        self.assertEqual(second_response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
 
-        estimate.refresh_from_db()
-        self.assertEqual(estimate.status, Estimate.Status.APPROVED)
+        self.assertEqual(
+            EstimateItemDecisionLog.objects.filter(
+                estimate_item=estimate_item
+            ).count(),
+            1,
+        )
 
     def test_customer_cannot_approve_draft_estimate(self):
         estimate = Estimate.objects.create(
@@ -5196,27 +5328,54 @@ class WorksheetAPITests(APITestCase):
             status=Estimate.Status.DRAFT,
         )
 
+        work_item = JobWorkItem.objects.create(
+            job_card=self.job_card,
+            service_item=self.service_item,
+            quantity="1.00",
+            labour_rate="500.00",
+            consent_status=JobWorkItem.ConsentStatus.PENDING,
+        )
+
+        estimate_item = EstimateItem.objects.create(
+            estimate=estimate,
+            job_work_item=work_item,
+            item_type=EstimateItem.ItemType.WORK,
+            description="Engine Oil Change",
+            quantity="1.00",
+            unit_price="500.00",
+            discount_amount="0.00",
+            tax_percentage="18.00",
+            tax_amount="90.00",
+            line_total="590.00",
+        )
+
         response = self.client.post(
             reverse(
                 "public-estimate-detail",
                 kwargs={"public_token": estimate.public_token},
             ),
-            {"decision": "APPROVED"},
+            {
+                "item_id": estimate_item.id,
+                "decision": "APPROVED",
+                "customer_name": "Worksheet Customer",
+            },
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
 
         estimate.refresh_from_db()
+
         self.assertEqual(estimate.status, Estimate.Status.DRAFT)
 
-
-    def test_customer_cannot_submit_invalid_estimate_decision(self):
-        estimate = Estimate.objects.create(
-            estimate_number="EST-PUBLIC-INVALID",
-            job_card=self.job_card,
-            created_by=self.advisor,
-            status=Estimate.Status.SENT,
+    def test_customer_cannot_submit_invalid_estimate_item_decision(self):
+        estimate, work_item, estimate_item = (
+            self.create_public_estimate_with_work_item(
+                "EST-PUBLIC-INVALID"
+            )
         )
 
         response = self.client.post(
@@ -5224,14 +5383,28 @@ class WorksheetAPITests(APITestCase):
                 "public-estimate-detail",
                 kwargs={"public_token": estimate.public_token},
             ),
-            {"decision": "PENDING"},
+            {
+                "item_id": estimate_item.id,
+                "decision": "PENDING",
+                "customer_name": "Worksheet Customer",
+            },
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
 
         estimate.refresh_from_db()
+
         self.assertEqual(estimate.status, Estimate.Status.SENT)
+        self.assertFalse(
+            EstimateItemDecisionLog.objects.filter(
+                estimate_item=estimate_item
+            ).exists()
+        )
+
 
     def test_staff_can_send_draft_estimate(self):
         estimate = Estimate.objects.create(
@@ -6502,3 +6675,737 @@ class ReceivingCompletionAPITests(APITestCase):
             ).count(),
             1,
         )
+class TechnicianWorkflowAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="techworkflowadmin",
+            password="AdminPassword123!",
+            role="ADMIN",
+        )
+
+        self.advisor = User.objects.create_user(
+            username="techworkflowadvisor",
+            password="AdminPassword123!",
+            role="ADVISOR",
+        )
+
+        self.technician = User.objects.create_user(
+            username="techworkflowtechnician",
+            password="AdminPassword123!",
+            role="TECHNICIAN",
+        )
+
+        self.customer = Customer.objects.create(
+            name="Technician Test Customer",
+            phone="9876500099",
+        )
+
+        self.make = VehicleMake.objects.create(
+            name="Technician Test Make",
+        )
+
+        self.vehicle_model = VehicleModel.objects.create(
+            make=self.make,
+            name="Technician Test Model",
+            vehicle_segment="HATCHBACK",
+        )
+
+        self.vehicle = Vehicle.objects.create(
+            customer=self.customer,
+            vehicle_model=self.vehicle_model,
+            registration_number="KL10TECH01",
+        )
+
+        self.job_card = JobCard.objects.create(
+            customer=self.customer,
+            vehicle=self.vehicle,
+            odometer_reading=10000,
+            created_by=self.admin,
+            receiving_completed=True,
+        )
+        self.category = ServiceCategory.objects.create(
+            name="Technician Workflow Services",
+        )
+
+        self.service_item = ServiceItem.objects.create(
+            category=self.category,
+            code="TECHWORK001",
+            name="Engine Inspection",
+            tax_percentage="18.00",
+        )
+
+        ServiceItemPrice.objects.create(
+            service_item=self.service_item,
+            vehicle_segment="HATCHBACK",
+            labour_rate="600.00",
+        )
+
+        self.finding_url = (
+            f"/api/workshop/technician/job-cards/"
+            f"{self.job_card.id}/findings/"
+        )
+
+        self.submit_url = (
+            f"/api/workshop/technician/job-cards/"
+            f"{self.job_card.id}/submit/"
+        )
+
+        self.review_url = (
+            f"/api/workshop/job-cards/"
+            f"{self.job_card.id}/technician-review/"
+        )
+
+    def test_technician_can_add_finding_and_submit_inspection(self):
+        self.client.force_authenticate(user=self.technician)
+
+        finding_response = self.client.post(
+            self.finding_url,
+            {
+                "description": "Engine oil leakage detected",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            finding_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.job_card.refresh_from_db()
+
+        self.assertEqual(
+            self.job_card.technician_status,
+            JobCard.TechnicianStatus.IN_PROGRESS,
+        )
+
+        submit_response = self.client.post(
+            self.submit_url,
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            submit_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.job_card.refresh_from_db()
+
+        self.assertEqual(
+            self.job_card.technician_status,
+            JobCard.TechnicianStatus.SUBMITTED,
+        )
+        self.assertEqual(
+            self.job_card.technician_submitted_by,
+            self.technician,
+        )
+        self.assertIsNotNone(
+            self.job_card.technician_submitted_at,
+        )
+
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor=self.technician,
+                action=AuditLog.Action.TECHNICIAN_WORK_SUBMITTED,
+                target_id=str(self.job_card.id),
+            ).exists()
+        )
+
+    def test_technician_cannot_add_finding_after_submission(self):
+        self.client.force_authenticate(user=self.technician)
+
+        self.job_card.technician_status = (
+            JobCard.TechnicianStatus.SUBMITTED
+        )
+        self.job_card.save(update_fields=["technician_status"])
+
+        response = self.client.post(
+            self.finding_url,
+            {
+                "description": "Additional engine noise detected",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.assertEqual(
+            JobWorkItem.objects.filter(
+                job_card=self.job_card,
+                source=JobWorkItem.Source.ADDITIONAL,
+            ).count(),
+            0,
+        )
+
+    def test_advisor_cannot_review_before_technician_submission(self):
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.review_url,
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.job_card.refresh_from_db()
+
+        self.assertEqual(
+            self.job_card.technician_status,
+            JobCard.TechnicianStatus.NOT_STARTED,
+        )
+
+    def test_advisor_cannot_review_while_findings_are_unassigned(self):
+        self.client.force_authenticate(user=self.technician)
+
+        finding_response = self.client.post(
+            self.finding_url,
+            {"description": "Engine oil leakage detected"},
+            format="json",
+        )
+        self.assertEqual(
+            finding_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.client.post(self.submit_url, {}, format="json")
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.review_url,
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.job_card.refresh_from_db()
+        self.assertEqual(
+            self.job_card.technician_status,
+            JobCard.TechnicianStatus.SUBMITTED,
+        )
+
+    def test_advisor_can_assign_finding_and_complete_review(self):
+        self.client.force_authenticate(user=self.technician)
+
+        finding_response = self.client.post(
+            self.finding_url,
+            {"description": "Engine oil leakage detected"},
+            format="json",
+        )
+        self.assertEqual(
+            finding_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        finding_id = finding_response.data["id"]
+
+        submit_response = self.client.post(
+            self.submit_url,
+            {},
+            format="json",
+        )
+        self.assertEqual(
+            submit_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.client.force_authenticate(user=self.advisor)
+
+        finding_review_url = (
+            f"/api/workshop/job-cards/{self.job_card.id}/"
+            f"work-items/{finding_id}/review/"
+        )
+
+        assignment_response = self.client.post(
+            finding_review_url,
+            {"service_item_id": self.service_item.id},
+            format="json",
+        )
+
+        self.assertEqual(
+            assignment_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        finding = JobWorkItem.objects.get(pk=finding_id)
+        self.assertEqual(finding.service_item, self.service_item)
+        self.assertEqual(
+            finding.consent_status,
+            JobWorkItem.ConsentStatus.PENDING,
+        )
+
+        review_response = self.client.post(
+            self.review_url,
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            review_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.job_card.refresh_from_db()
+
+        self.assertEqual(
+            self.job_card.technician_status,
+            JobCard.TechnicianStatus.REVIEWED,
+        )
+        self.assertEqual(
+            self.job_card.technician_reviewed_by,
+            self.advisor,
+        )
+        self.assertIsNotNone(
+            self.job_card.technician_reviewed_at,
+        )
+
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor=self.advisor,
+                action=AuditLog.Action.TECHNICIAN_WORK_REVIEWED,
+                target_id=str(self.job_card.id),
+            ).exists()
+        )
+
+        # Technician review must not approve customer consent.
+        self.assertEqual(
+            finding.consent_status,
+            JobWorkItem.ConsentStatus.PENDING,
+        )
+
+class RepairWorkflowAPITests(APITestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username="repairworkflowadmin",
+            password="AdminPassword123!",
+            role="ADMIN",
+        )
+        self.advisor = User.objects.create_user(
+            username="repairworkflowadvisor",
+            password="AdminPassword123!",
+            role="ADVISOR",
+        )
+        self.technician = User.objects.create_user(
+            username="repairworkflowtechnician",
+            password="AdminPassword123!",
+            role="TECHNICIAN",
+        )
+
+        self.customer = Customer.objects.create(
+            name="Repair Workflow Customer",
+            phone="9876500088",
+        )
+        self.make = VehicleMake.objects.create(
+            name="Repair Workflow Make",
+        )
+        self.vehicle_model = VehicleModel.objects.create(
+            make=self.make,
+            name="Repair Workflow Model",
+            vehicle_segment="HATCHBACK",
+        )
+        self.vehicle = Vehicle.objects.create(
+            customer=self.customer,
+            vehicle_model=self.vehicle_model,
+            registration_number="KL10REPAIR01",
+        )
+        self.job_card = JobCard.objects.create(
+            customer=self.customer,
+            vehicle=self.vehicle,
+            odometer_reading=12000,
+            created_by=self.admin,
+            receiving_completed=True,
+        )
+
+        self.category = ServiceCategory.objects.create(
+            name="Repair Workflow Services",
+        )
+        self.service_item = ServiceItem.objects.create(
+            category=self.category,
+            code="REPAIRWORK001",
+            name="Engine Repair",
+            tax_percentage="18.00",
+        )
+
+        self.work_item = JobWorkItem.objects.create(
+            job_card=self.job_card,
+            service_item=self.service_item,
+            labour_rate="600.00",
+            tax_percentage="18.00",
+            added_by=self.advisor,
+        )
+
+        self.part = Part.objects.create(
+            code="REPAIRPART001",
+            name="Engine Filter",
+            unit_of_measure="PCS",
+        )
+        self.part_item = JobPartItem.objects.create(
+            job_card=self.job_card,
+            part=self.part,
+            unit_price="250.00",
+            tax_percentage="18.00",
+        )
+
+        self.estimate = Estimate.objects.create(
+            estimate_number=f"EST-{self.job_card.job_card_number}-001",
+            version=1,
+            job_card=self.job_card,
+            status=Estimate.Status.SENT,
+            created_by=self.advisor,
+        )
+
+        self.work_estimate_item = self.create_estimate_item(
+            item_type=EstimateItem.ItemType.WORK,
+            description="Engine Repair",
+            work_item=self.work_item,
+        )
+        self.part_estimate_item = self.create_estimate_item(
+            item_type=EstimateItem.ItemType.PART,
+            description="Engine Filter",
+            part_item=self.part_item,
+        )
+
+        self.start_url = (
+            f"/api/workshop/technician/job-cards/{self.job_card.id}/"
+            f"repair-items"
+        )
+        self.submit_url = self.start_url
+        self.review_url = (
+            f"/api/workshop/job-cards/{self.job_card.id}/repair-items"
+        )
+
+    def create_estimate_item(
+        self,
+        item_type,
+        description,
+        work_item=None,
+        part_item=None,
+    ):
+        return EstimateItem.objects.create(
+            estimate=self.estimate,
+            job_work_item=work_item,
+            job_part_item=part_item,
+            item_type=item_type,
+            description=description,
+            quantity="1.00",
+            unit_price="600.00" if work_item else "250.00",
+            discount_amount="0.00",
+            tax_percentage="18.00",
+            tax_amount="108.00" if work_item else "45.00",
+            line_total="708.00" if work_item else "295.00",
+        )
+
+    def approve_estimate_item(self, estimate_item, source_item):
+        EstimateItemDecisionLog.objects.create(
+            estimate_item=estimate_item,
+            decision=EstimateItemDecisionLog.Decision.APPROVED,
+            customer_name=self.customer.name,
+            notes="Approved for repair",
+        )
+        source_item.consent_status = source_item.ConsentStatus.APPROVED
+        source_item.save(update_fields=["consent_status", "updated_at"])
+
+    def work_url(self, action, item_id):
+        return (
+            f"{self.start_url}/work/{item_id}/{action}/"
+        )
+
+    def part_url(self, action, item_id):
+        return (
+            f"{self.start_url}/part/{item_id}/{action}/"
+        )
+
+    def advisor_review_url(self, item_type, item_id):
+        return (
+            f"{self.review_url}/{item_type}/{item_id}/review/"
+        )
+
+    def test_technician_can_start_approved_work_item(self):
+        self.approve_estimate_item(
+            self.work_estimate_item,
+            self.work_item,
+        )
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.post(
+            self.work_url("start", self.work_item.id),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.work_item.refresh_from_db()
+        self.assertEqual(
+            self.work_item.repair_status,
+            JobWorkItem.RepairStatus.IN_PROGRESS,
+        )
+
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor=self.technician,
+                action=AuditLog.Action.REPAIR_ITEM_STARTED,
+                target_id=str(self.work_item.id),
+            ).exists()
+        )
+
+    def test_technician_cannot_start_pending_work_item(self):
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.post(
+            self.work_url("start", self.work_item.id),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.work_item.refresh_from_db()
+        self.assertEqual(
+            self.work_item.repair_status,
+            JobWorkItem.RepairStatus.NOT_STARTED,
+        )
+
+    def test_technician_can_start_approved_part_item(self):
+        self.approve_estimate_item(
+            self.part_estimate_item,
+            self.part_item,
+        )
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.post(
+            self.part_url("start", self.part_item.id),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.part_item.refresh_from_db()
+        self.assertEqual(
+            self.part_item.repair_status,
+            JobPartItem.RepairStatus.IN_PROGRESS,
+        )
+
+    
+    def test_technician_can_submit_started_work_item(self):
+        self.approve_estimate_item(
+            self.work_estimate_item,
+            self.work_item,
+        )
+        self.work_item.repair_status = JobWorkItem.RepairStatus.IN_PROGRESS
+        self.work_item.save(update_fields=["repair_status", "updated_at"])
+
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.post(
+            self.work_url("submit", self.work_item.id),
+            {
+                "repair_completion_notes": "Engine repair completed.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.work_item.refresh_from_db()
+        self.assertEqual(
+            self.work_item.repair_status,
+            JobWorkItem.RepairStatus.SUBMITTED,
+        )
+        self.assertEqual(
+            self.work_item.repair_submitted_by,
+            self.technician,
+        )
+        self.assertIsNotNone(self.work_item.repair_submitted_at)
+        self.assertEqual(
+            self.work_item.repair_completion_notes,
+            "Engine repair completed.",
+        )
+
+    def test_technician_cannot_submit_pending_work_item(self):
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.post(
+            self.work_url("submit", self.work_item.id),
+            {
+                "repair_completion_notes": "Attempted submission.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.work_item.refresh_from_db()
+        self.assertEqual(
+            self.work_item.repair_status,
+            JobWorkItem.RepairStatus.NOT_STARTED,
+        )
+
+    def test_advisor_can_verify_submitted_work_item(self):
+        self.approve_estimate_item(
+            self.work_estimate_item,
+            self.work_item,
+        )
+        self.work_item.repair_status = JobWorkItem.RepairStatus.SUBMITTED
+        self.work_item.save(update_fields=["repair_status", "updated_at"])
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.advisor_review_url("work", self.work_item.id),
+            {
+                "decision": "VERIFIED",
+                "repair_review_notes": "Work checked and verified.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.work_item.refresh_from_db()
+        self.assertEqual(
+            self.work_item.repair_status,
+            JobWorkItem.RepairStatus.VERIFIED,
+        )
+        self.assertEqual(
+            self.work_item.repair_verified_by,
+            self.advisor,
+        )
+        self.assertIsNotNone(self.work_item.repair_verified_at)
+
+    def test_advisor_can_return_submitted_work_item_for_rework(self):
+        self.approve_estimate_item(
+            self.work_estimate_item,
+            self.work_item,
+        )
+        self.work_item.repair_status = JobWorkItem.RepairStatus.SUBMITTED
+        self.work_item.save(update_fields=["repair_status", "updated_at"])
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.advisor_review_url("work", self.work_item.id),
+            {
+                "decision": "NEEDS_REWORK",
+                "repair_review_notes": "Please correct the remaining issue.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.work_item.refresh_from_db()
+        self.assertEqual(
+            self.work_item.repair_status,
+            JobWorkItem.RepairStatus.NEEDS_REWORK,
+        )
+        self.assertEqual(
+            self.work_item.repair_review_notes,
+            "Please correct the remaining issue.",
+        )
+
+    
+    def test_advisor_cannot_start_repair_item(self):
+        self.approve_estimate_item(
+            self.work_estimate_item,
+            self.work_item,
+        )
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.work_url("start", self.work_item.id),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_technician_cannot_review_repair_item(self):
+        self.approve_estimate_item(
+            self.work_estimate_item,
+            self.work_item,
+        )
+        self.work_item.repair_status = JobWorkItem.RepairStatus.SUBMITTED
+        self.work_item.save(update_fields=["repair_status", "updated_at"])
+
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.post(
+            self.advisor_review_url("work", self.work_item.id),
+            {
+                "decision": "VERIFIED",
+                "repair_review_notes": "Verification attempt.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_repair_items_can_be_submitted_and_verified_independently(self):
+        self.approve_estimate_item(
+            self.work_estimate_item,
+            self.work_item,
+        )
+        self.approve_estimate_item(
+            self.part_estimate_item,
+            self.part_item,
+        )
+
+        self.work_item.repair_status = JobWorkItem.RepairStatus.SUBMITTED
+        self.work_item.save(update_fields=["repair_status", "updated_at"])
+
+        self.part_item.repair_status = JobPartItem.RepairStatus.IN_PROGRESS
+        self.part_item.save(update_fields=["repair_status", "updated_at"])
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.advisor_review_url("work", self.work_item.id),
+            {
+                "decision": "VERIFIED",
+                "repair_review_notes": "Work verified.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.work_item.refresh_from_db()
+        self.part_item.refresh_from_db()
+
+        self.assertEqual(
+            self.work_item.repair_status,
+            JobWorkItem.RepairStatus.VERIFIED,
+        )
+        self.assertEqual(
+            self.part_item.repair_status,
+            JobPartItem.RepairStatus.IN_PROGRESS,
+        )
+
+

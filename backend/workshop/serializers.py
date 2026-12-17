@@ -28,6 +28,8 @@ from .models import (
     EstimateAdvisedItem,
     EstimateComplaint,
     EstimateItem,
+    EstimateItemDecisionLog,
+
     ServicePartKit,
     WorkshopSettings,
 )
@@ -1420,6 +1422,13 @@ class JobWorkItemSerializer(serializers.ModelSerializer):
             "tax_percentage",
             "line_total",
             "consent_status",
+            "repair_status",
+            "repair_submitted_by",
+            "repair_submitted_at",
+            "repair_verified_by",
+            "repair_verified_at",
+            "repair_completion_notes",
+            "repair_review_notes",
             "added_by",
             "added_by_name",
             "sort_order",
@@ -1434,6 +1443,13 @@ class JobWorkItemSerializer(serializers.ModelSerializer):
             "tax_percentage",
             "line_total",
             "consent_status",
+            "repair_status",
+            "repair_submitted_by",
+            "repair_submitted_at",
+            "repair_verified_by",
+            "repair_verified_at",
+            "repair_completion_notes",
+            "repair_review_notes",
             "added_by",
             "round_number",
             "created_at",
@@ -1519,6 +1535,13 @@ class JobPartItemSerializer(serializers.ModelSerializer):
             "tax_percentage",
             "line_total",
             "consent_status",
+            "repair_status",
+            "repair_submitted_by",
+            "repair_submitted_at",
+            "repair_verified_by",
+            "repair_verified_at",
+            "repair_completion_notes",
+            "repair_review_notes",
             "created_at",
             "updated_at",
         ]
@@ -1530,6 +1553,13 @@ class JobPartItemSerializer(serializers.ModelSerializer):
             "tax_percentage",
             "line_total",
             "consent_status",
+            "repair_status",
+            "repair_submitted_by",
+            "repair_submitted_at",
+            "repair_verified_by",
+            "repair_verified_at",
+            "repair_completion_notes",
+            "repair_review_notes",
             "created_at",
             "updated_at",
         ]
@@ -1588,8 +1618,26 @@ class EstimateComplaintSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+class EstimateItemDecisionLogSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = EstimateItemDecisionLog
+        fields = [
+            "id",
+            "decision",
+            "customer_name",
+            "notes",
+            "recorded_at",
+        ]
+        read_only_fields = fields
+
 class EstimateItemSerializer(serializers.ModelSerializer):
-    
+
+    decision_logs = EstimateItemDecisionLogSerializer(
+        many=True,
+        read_only=True,
+    )
+
     class Meta:
         model = EstimateItem
         fields = [
@@ -1603,6 +1651,7 @@ class EstimateItemSerializer(serializers.ModelSerializer):
             "tax_amount",
             "line_total",
             "created_at",
+            "decision_logs",
         ]
 
         read_only_fields = fields
@@ -1902,12 +1951,51 @@ class TechnicianWorkItemSerializer(serializers.ModelSerializer):
             "service_category_name",
             "quantity",
             "consent_status",
+            "repair_status",
+            "repair_submitted_at",
+            "repair_verified_at",
+            "repair_completion_notes",
+            "repair_review_notes",
             "added_by_name",
             "round_number",
             "created_at",
         ]
         read_only_fields = fields
 
+class TechnicianPartItemSerializer(serializers.ModelSerializer):
+    """Strict price-free part serializer for Technician users."""
+
+    part_name = serializers.CharField(
+        source="part.name",
+        read_only=True,
+    )
+    part_code = serializers.CharField(
+        source="part.code",
+        read_only=True,
+    )
+    unit_of_measure = serializers.CharField(
+        source="part.unit_of_measure",
+        read_only=True,
+    )
+
+    class Meta:
+        model = JobPartItem
+        fields = [
+            "id",
+            "part_name",
+            "part_code",
+            "unit_of_measure",
+            "quantity",
+            "is_selected",
+            "consent_status",
+            "repair_status",
+            "repair_submitted_at",
+            "repair_verified_at",
+            "repair_completion_notes",
+            "repair_review_notes",
+            "created_at",
+        ]
+        read_only_fields = fields
 
 class TechnicianJobCardSerializer(serializers.ModelSerializer):
     """Strict price-free job card serializer for Technician users (AUTH-3, CG-15)."""
@@ -1930,6 +2018,7 @@ class TechnicianJobCardSerializer(serializers.ModelSerializer):
     )
     complaints = JobComplaintSerializer(many=True, read_only=True)
     work_items = TechnicianWorkItemSerializer(many=True, read_only=True)
+    part_items = TechnicianPartItemSerializer(many=True, read_only=True)
     photos = JobPhotoSerializer(many=True, read_only=True)
 
     class Meta:
@@ -1952,6 +2041,7 @@ class TechnicianJobCardSerializer(serializers.ModelSerializer):
             "expected_delivery_at",
             "complaints",
             "work_items",
+            "part_items",
             "photos",
         ]
         read_only_fields = fields

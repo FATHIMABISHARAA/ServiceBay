@@ -19,6 +19,8 @@ const WorksheetManagement = () => {
 
   const [workItems, setWorkItems] = useState([])
   const [partItems, setPartItems] = useState([])
+  const [repairReviewNotes, setRepairReviewNotes] = useState({})
+  const [repairReviewSavingKey, setRepairReviewSavingKey] = useState(null)
   const [serviceItems, setServiceItems] = useState([])
   const [parts, setParts] = useState([])
   const [servicePackages, setServicePackages] = useState([])
@@ -109,6 +111,31 @@ const WorksheetManagement = () => {
       setLoading(false)
     }
   }, [jobCardId])
+
+  const markTechnicianWorkReviewed = async () => {
+    try {
+      setSubmitting(true)
+      setError('')
+      setSuccess('')
+
+      await api.post(
+        `/workshop/job-cards/${jobCardId}/technician-review/`,
+        {}
+      )
+
+      setSuccess('Technician inspection reviewed successfully.')
+      await loadData()
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+        JSON.stringify(
+          err.response?.data || 'Unable to review technician inspection.'
+        )
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -403,7 +430,7 @@ const WorksheetManagement = () => {
 
   const generateConsentLink = async () => {
     const confirmed = window.confirm(
-      'Generate a new customer consent link? Any previous active consent link for this job card will be cancelled.'
+      'Generate the initial estimate using all priced work items and selected parts? The customer will review and approve or decline each item separately.'
     )
 
     if (!confirmed) return
@@ -439,6 +466,51 @@ const WorksheetManagement = () => {
       )
     } finally {
       setGeneratingConsentLink(false)
+    }
+  }
+
+  const reviewRepairItem = async (itemType, itemId, decision) => {
+    const key = `${itemType}-${itemId}`
+    const reviewNotes = (repairReviewNotes[key] || '').trim()
+
+    if (decision === 'NEEDS_REWORK' && !reviewNotes) {
+      setError('Please explain why this repair needs rework.')
+      return
+    }
+
+    try {
+      setRepairReviewSavingKey(key)
+      setError('')
+      setSuccess('')
+
+      await api.post(
+        `/workshop/job-cards/${jobCardId}/repair-items/${itemType}/${itemId}/review/`,
+        {
+          decision,
+          repair_review_notes: reviewNotes,
+        }
+      )
+
+      setSuccess(
+        decision === 'VERIFIED'
+          ? 'Repair item verified successfully.'
+          : 'Repair item returned to the technician for rework.'
+      )
+
+      setRepairReviewNotes((previous) => ({
+        ...previous,
+        [key]: '',
+      }))
+
+      await loadData()
+    } catch (err) {
+      setError(
+        JSON.stringify(
+          err.response?.data || 'Unable to review repair item.'
+        )
+      )
+    } finally {
+      setRepairReviewSavingKey(null)
     }
   }
 
@@ -784,6 +856,79 @@ const WorksheetManagement = () => {
               <p className="mt-2 text-sm text-red-700">
                 No active catalogue services have a price for this vehicle
                 segment. Configure a service price first.
+              </p>
+            )}
+          </div>
+        )}
+
+        {item.repair_status && (
+          <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-gray-800">
+                Repair Progress
+              </p>
+
+              <span className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-blue-800">
+                {item.repair_status.replaceAll('_', ' ')}
+              </span>
+            </div>
+
+            {item.repair_completion_notes && (
+              <p className="mt-2 text-sm text-gray-700">
+                <strong>Technician notes:</strong> {item.repair_completion_notes}
+              </p>
+            )}
+
+            {item.repair_status === 'SUBMITTED' && (
+              <div className="mt-3 space-y-3">
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={repairReviewNotes[`${itemType}-${item.id}`] || ''}
+                  onChange={(e) =>
+                    setRepairReviewNotes((previous) => ({
+                      ...previous,
+                      [`${itemType}-${item.id}`]: e.target.value,
+                    }))
+                  }
+                  placeholder="Review notes (required when returning for rework)"
+                  className="w-full rounded-lg border border-gray-300 bg-white p-2 text-sm"
+                />
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={repairReviewSavingKey === `${itemType}-${item.id}`}
+                    onClick={() => reviewRepairItem(itemType, item.id, 'VERIFIED')}
+                    className="rounded-lg bg-green-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+                  >
+                    {repairReviewSavingKey === `${itemType}-${item.id}` ? 'Saving...' : 'Verify Repair'}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={repairReviewSavingKey === `${itemType}-${item.id}`}
+                    onClick={() => reviewRepairItem(itemType, item.id, 'NEEDS_REWORK')}
+                    className="rounded-lg bg-amber-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+                  >
+                    Return for Rework
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {item.repair_status === 'VERIFIED' && (
+              <p className="mt-2 text-sm font-medium text-green-700">
+                Repair verified.
+              </p>
+            )}
+
+            {item.repair_status === 'NEEDS_REWORK' && (
+              <p className="mt-2 text-sm text-amber-800">
+                Returned for rework. Technician can restart this repair.
+                {item.repair_review_notes && (
+                  <> Advisor note: {item.repair_review_notes}</>
+                )}
               </p>
             )}
           </div>
@@ -1244,6 +1389,50 @@ const WorksheetManagement = () => {
         <h2 className="text-lg font-semibold">
           Service Work Items
         </h2>
+        {jobCard?.technician_status && (
+          <section className="rounded-xl border border-indigo-200 bg-indigo-50 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="font-semibold text-indigo-900">
+                  Technician Inspection Review
+                </h2>
+
+                <p className="mt-1 text-sm text-indigo-700">
+                  Status: {jobCard.technician_status.replace(/_/g, ' ')}
+                </p>
+
+                {jobCard.technician_submitted_at && (
+                  <p className="mt-1 text-xs text-indigo-600">
+                    Submitted: {new Date(jobCard.technician_submitted_at).toLocaleString()}
+                  </p>
+                )}
+              </div>
+
+              {jobCard.technician_status === 'SUBMITTED' && (
+                <button
+                  type="button"
+                  onClick={markTechnicianWorkReviewed}
+                  disabled={submitting}
+                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {submitting ? 'Processing...' : 'Mark Technician Work Reviewed'}
+                </button>
+              )}
+            </div>
+
+            {jobCard.technician_status === 'SUBMITTED' && (
+              <p className="mt-3 text-sm text-indigo-700">
+                Review all technician findings and assign the appropriate catalogue services before completing this review.
+              </p>
+            )}
+
+            {jobCard.technician_status === 'REVIEWED' && (
+              <p className="mt-3 text-sm font-medium text-green-700">
+                Technician inspection has been reviewed.
+              </p>
+            )}
+          </section>
+        )}
 
         {workItems.length === 0 ? (
           <p className="rounded-xl border bg-white p-5 text-sm text-gray-500">
@@ -1273,7 +1462,7 @@ const WorksheetManagement = () => {
           <div>
             <h2 className="font-semibold">Generate Estimate</h2>
             <p className="mt-1 text-sm text-gray-500">
-              Only approved work and parts are included.
+              All priced work items and selected parts are included. The customer will approve or decline each item through the public estimate link.
             </p>
             <p className="mt-1 text-sm text-gray-500">
               Pending items: {pendingCount}
@@ -1283,7 +1472,7 @@ const WorksheetManagement = () => {
           <button
             type="button"
             onClick={generateEstimate}
-            disabled={submitting || approvedCount === 0}
+            disabled={submitting || countableItems.length === 0}
             className="flex items-center gap-2 rounded-lg bg-green-600 px-5 py-3 text-white disabled:cursor-not-allowed disabled:opacity-50"
           >
             <FileText size={18} />

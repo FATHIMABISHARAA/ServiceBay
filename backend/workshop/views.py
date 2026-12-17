@@ -60,6 +60,7 @@ from .models import (
 
     EstimateItem,
     EstimateDecisionLog,
+    EstimateItemDecisionLog,
     ConsentRequest,
     ConsentRequestItem,
 
@@ -1224,11 +1225,351 @@ class TechnicianJobCardListView(generics.ListAPIView):
                 "photos",
                 "work_items__service_item__category",
                 "work_items__added_by",
+                "part_items__part",
             )
             .order_by("-received_at")
         )
 
 
+class TechnicianRepairStartView(APIView):
+    """
+    Allows technicians to start only individually approved items
+    from the latest active estimate.
+    """
+    permission_classes = [IsAuthenticated, IsTechnician]
+
+    def post(self, request, job_card_id, item_type, item_id):
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            if job_card.status in [
+                JobCard.Status.COMPLETED,
+                JobCard.Status.CANCELLED,
+            ]:
+                raise ValidationError(
+                    "Repair work cannot be started on this job card."
+                )
+
+            latest_estimate = (
+                Estimate.objects.filter(job_card=job_card)
+                .order_by("-version")
+                .first()
+            )
+
+            if not latest_estimate or latest_estimate.status not in [
+                Estimate.Status.SENT,
+                Estimate.Status.APPROVED,
+            ]:
+                raise ValidationError(
+                    "A sent or approved latest estimate is required."
+                )
+
+            if item_type == "work":
+                item = get_object_or_404(
+                    JobWorkItem.objects.select_for_update(),
+                    pk=item_id,
+                    job_card=job_card,
+                )
+
+                estimate_item_exists = EstimateItem.objects.filter(
+                    estimate=latest_estimate,
+                    job_work_item=item,
+                    decision_logs__decision="APPROVED",
+                ).exists()
+
+            elif item_type == "part":
+                item = get_object_or_404(
+                    JobPartItem.objects.select_for_update(),
+                    pk=item_id,
+                    job_card=job_card,
+                )
+
+                if not item.is_selected:
+                    raise ValidationError(
+                        "This part is not selected for the job."
+                    )
+
+                estimate_item_exists = EstimateItem.objects.filter(
+                    estimate=latest_estimate,
+                    job_part_item=item,
+                    decision_logs__decision="APPROVED",
+                ).exists()
+
+            else:
+                raise ValidationError(
+                    "Invalid item type. Use 'work' or 'part'."
+                )
+
+            if not estimate_item_exists or item.consent_status != "APPROVED":
+                raise PermissionDenied(
+                    "Customer approval for this item is required."
+                )
+
+            if item.repair_status not in [
+                item.RepairStatus.NOT_STARTED,
+                item.RepairStatus.NEEDS_REWORK,
+            ]:
+                raise ValidationError(
+                    "This item cannot be started in its current repair status."
+                )
+
+            item.repair_status = item.RepairStatus.IN_PROGRESS
+            item.repair_review_notes = ""
+            item.save(
+                update_fields=[
+                    "repair_status",
+                    "repair_review_notes",
+                    "updated_at",
+                ]
+            )
+
+            record_audit_log(
+                actor=request.user,
+                action=AuditLog.Action.REPAIR_ITEM_STARTED,
+                description=f"Technician started {item_type} repair item.",
+                target_type=f"Job{item_type.title()}Item",
+                target_id=item.id,
+                metadata={
+                    "job_card_id": job_card.id,
+                    "item_type": item_type,
+                },
+            )
+
+        return Response(
+            {
+                "message": "Repair item started successfully.",
+                "item_type": item_type,
+                "item_id": item.id,
+                "repair_status": item.repair_status,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class TechnicianRepairSubmitView(APIView):
+    """
+    Allows technicians to submit individual completed repair items
+    for advisor verification.
+    """
+    permission_classes = [IsAuthenticated, IsTechnician]
+
+    def post(self, request, job_card_id, item_type, item_id):
+        notes = request.data.get("repair_completion_notes", "")
+
+        if not isinstance(notes, str):
+            raise ValidationError({
+                "repair_completion_notes": "Notes must be text."
+            })
+
+        if len(notes) > 2000:
+            raise ValidationError({
+                "repair_completion_notes": "Notes cannot exceed 2000 characters."
+            })
+
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            if job_card.status in [
+                JobCard.Status.COMPLETED,
+                JobCard.Status.CANCELLED,
+            ]:
+                raise ValidationError(
+                    "Repair work cannot be submitted on this job card."
+                )
+
+            if item_type == "work":
+                item = get_object_or_404(
+                    JobWorkItem.objects.select_for_update(),
+                    pk=item_id,
+                    job_card=job_card,
+                )
+            elif item_type == "part":
+                item = get_object_or_404(
+                    JobPartItem.objects.select_for_update(),
+                    pk=item_id,
+                    job_card=job_card,
+                    is_selected=True,
+                )
+            else:
+                raise ValidationError(
+                    "Invalid item type. Use 'work' or 'part'."
+                )
+
+            if item.consent_status != "APPROVED":
+                raise PermissionDenied(
+                    "Only customer-approved items can be submitted."
+                )
+
+            if item.repair_status not in [
+                item.RepairStatus.IN_PROGRESS,
+                item.RepairStatus.NEEDS_REWORK,
+            ]:
+                raise ValidationError(
+                    "Only items currently in progress or requiring rework can be submitted."
+                )
+
+            item.repair_status = item.RepairStatus.SUBMITTED
+            item.repair_submitted_by = request.user
+            item.repair_submitted_at = timezone.now()
+            item.repair_completion_notes = notes
+            item.repair_verified_by = None
+            item.repair_verified_at = None
+            item.repair_review_notes = ""
+
+            item.save(update_fields=[
+                "repair_status",
+                "repair_submitted_by",
+                "repair_submitted_at",
+                "repair_completion_notes",
+                "repair_verified_by",
+                "repair_verified_at",
+                "repair_review_notes",
+                "updated_at",
+            ])
+
+            record_audit_log(
+                actor=request.user,
+                action=AuditLog.Action.REPAIR_ITEM_SUBMITTED,
+                description=f"Technician submitted {item_type} repair item for verification.",
+                target_type=f"Job{item_type.title()}Item",
+                target_id=item.id,
+                metadata={
+                    "job_card_id": job_card.id,
+                    "item_type": item_type,
+                },
+            )
+
+        return Response({
+            "message": "Repair item submitted for advisor verification.",
+            "item_type": item_type,
+            "item_id": item.id,
+            "repair_status": item.repair_status,
+            "repair_submitted_at": item.repair_submitted_at,
+        }, status=status.HTTP_200_OK)
+
+class AdvisorRepairReviewView(APIView):
+    """
+    Allows advisors to verify submitted repair items
+    or return them for rework.
+    """
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def post(self, request, job_card_id, item_type, item_id):
+        decision = request.data.get("decision")
+        review_notes = request.data.get("repair_review_notes", "")
+
+        if decision not in ["VERIFIED", "NEEDS_REWORK"]:
+            raise ValidationError({
+                "decision": "Choose VERIFIED or NEEDS_REWORK."
+            })
+
+        if not isinstance(review_notes, str):
+            raise ValidationError({
+                "repair_review_notes": "Review notes must be text."
+            })
+
+        if len(review_notes) > 2000:
+            raise ValidationError({
+                "repair_review_notes": "Review notes cannot exceed 2000 characters."
+            })
+
+        if decision == "NEEDS_REWORK" and not review_notes.strip():
+            raise ValidationError({
+                "repair_review_notes": "Explain why the item needs rework."
+            })
+
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            if job_card.status in [
+                JobCard.Status.COMPLETED,
+                JobCard.Status.CANCELLED,
+            ]:
+                raise ValidationError(
+                    "Repair items cannot be reviewed on this job card."
+                )
+
+            if item_type == "work":
+                item = get_object_or_404(
+                    JobWorkItem.objects.select_for_update(),
+                    pk=item_id,
+                    job_card=job_card,
+                )
+            elif item_type == "part":
+                item = get_object_or_404(
+                    JobPartItem.objects.select_for_update(),
+                    pk=item_id,
+                    job_card=job_card,
+                    is_selected=True,
+                )
+            else:
+                raise ValidationError(
+                    "Invalid item type. Use 'work' or 'part'."
+                )
+
+            if item.consent_status != "APPROVED":
+                raise PermissionDenied(
+                    "Only customer-approved items can be reviewed."
+                )
+
+            if item.repair_status != item.RepairStatus.SUBMITTED:
+                raise ValidationError(
+                    "Only submitted repair items can be reviewed."
+                )
+
+            if decision == "VERIFIED":
+                item.repair_status = item.RepairStatus.VERIFIED
+                audit_action = AuditLog.Action.REPAIR_ITEM_VERIFIED
+            else:
+                item.repair_status = item.RepairStatus.NEEDS_REWORK
+                audit_action = AuditLog.Action.REPAIR_ITEM_RETURNED
+
+            item.repair_verified_by = request.user
+            item.repair_verified_at = timezone.now()
+            item.repair_review_notes = review_notes
+
+            item.save(update_fields=[
+                "repair_status",
+                "repair_verified_by",
+                "repair_verified_at",
+                "repair_review_notes",
+                "updated_at",
+            ])
+
+            record_audit_log(
+                actor=request.user,
+                action=audit_action,
+                description=f"Advisor reviewed {item_type} repair item: {decision}.",
+                target_type=f"Job{item_type.title()}Item",
+                target_id=item.id,
+                metadata={
+                    "job_card_id": job_card.id,
+                    "item_type": item_type,
+                    "decision": decision,
+                },
+            )
+
+        return Response({
+            "message": (
+                "Repair item verified successfully."
+                if decision == "VERIFIED"
+                else "Repair item returned for rework."
+            ),
+            "item_type": item_type,
+            "item_id": item.id,
+            "repair_status": item.repair_status,
+            "repair_review_notes": item.repair_review_notes,
+        }, status=status.HTTP_200_OK)
+
+    
 class TechnicianFindingCreateView(APIView):
     """
     Allows technicians to submit additional findings.
@@ -1301,7 +1642,63 @@ class TechnicianFindingCreateView(APIView):
             TechnicianFindingSerializer(finding).data,
             status=status.HTTP_201_CREATED,
         )  
-     
+
+
+
+class TechnicianWorkSubmitView(APIView):
+    """Allows a technician to explicitly submit their inspection."""
+
+    permission_classes = [IsAuthenticated, IsTechnician]
+
+    def post(self, request, job_card_id):
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            validate_worksheet_job_card(job_card)
+
+            if job_card.technician_status not in [
+                JobCard.TechnicianStatus.NOT_STARTED,
+                JobCard.TechnicianStatus.IN_PROGRESS,
+            ]:
+                raise ValidationError(
+                    "Technician work has already been submitted or reviewed."
+                )
+
+            job_card.technician_status = (
+                JobCard.TechnicianStatus.SUBMITTED
+            )
+            job_card.technician_submitted_by = request.user
+            job_card.technician_submitted_at = timezone.now()
+
+            job_card.save(
+                update_fields=[
+                    "technician_status",
+                    "technician_submitted_by",
+                    "technician_submitted_at",
+                ]
+            )
+
+            record_audit_log(
+                actor=request.user,
+                action=AuditLog.Action.TECHNICIAN_WORK_SUBMITTED,
+                description="Technician submitted their job card inspection.",
+                target_type="JobCard",
+                target_id=job_card.id,
+                metadata={
+                    "job_card_number": job_card.job_card_number,
+                },
+            )
+
+        return Response({
+            "message": "Technician work submitted successfully.",
+            "technician_status": job_card.technician_status,
+            "technician_submitted_at": job_card.technician_submitted_at,
+        })
+
+
 class JobWorkItemListCreateView(generics.ListCreateAPIView):
 
     serializer_class = JobWorkItemSerializer
@@ -1677,6 +2074,74 @@ class AdvisorReviewTechnicianFindingView(APIView):
             JobWorkItemSerializer(item).data,
             status=status.HTTP_200_OK,
         )
+
+
+class AdvisorReviewTechnicianWorkView(APIView):
+    """Allows Admin/Advisor to complete the overall technician review."""
+
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def post(self, request, job_card_id):
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            validate_worksheet_job_card(job_card)
+
+            if (
+                job_card.technician_status
+                != JobCard.TechnicianStatus.SUBMITTED
+            ):
+                raise ValidationError(
+                    "Technician work must be submitted before it can be reviewed."
+                )
+
+            unassigned_findings = JobWorkItem.objects.filter(
+                job_card=job_card,
+                source=JobWorkItem.Source.ADDITIONAL,
+                added_by__role="TECHNICIAN",
+                service_item__isnull=True,
+            )
+
+            if unassigned_findings.exists():
+                raise ValidationError(
+                    "Assign catalogue services to all technician findings "
+                    "before completing the review."
+                )
+
+            job_card.technician_status = (
+                JobCard.TechnicianStatus.REVIEWED
+            )
+            job_card.technician_reviewed_by = request.user
+            job_card.technician_reviewed_at = timezone.now()
+
+            job_card.save(
+                update_fields=[
+                    "technician_status",
+                    "technician_reviewed_by",
+                    "technician_reviewed_at",
+                ]
+            )
+
+            record_audit_log(
+                actor=request.user,
+                action=AuditLog.Action.TECHNICIAN_WORK_REVIEWED,
+                description="Advisor/Admin completed the technician work review.",
+                target_type="JobCard",
+                target_id=job_card.id,
+                metadata={
+                    "job_card_number": job_card.job_card_number,
+                },
+            )
+
+        return Response({
+            "message": "Technician work reviewed successfully.",
+            "technician_status": job_card.technician_status,
+            "technician_reviewed_at": job_card.technician_reviewed_at,
+        })
+
 class JobWorkItemDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = JobWorkItemSerializer
     permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
@@ -2798,21 +3263,19 @@ class EstimateGenerateView(APIView):
             work_items = list(
                 JobWorkItem.objects.filter(
                     job_card=job_card,
-                    consent_status=JobWorkItem.ConsentStatus.APPROVED,
                 ).select_related("service_item")
             )
 
             part_items = list(
                 JobPartItem.objects.filter(
                     job_card=job_card,
-                    consent_status=JobPartItem.ConsentStatus.APPROVED,
                     is_selected=True,
                 ).select_related("part")
             )
 
             if not work_items and not part_items:
                 raise ValidationError(
-                    "At least one approved work item or part is required."
+                    "At least one priced work item or selected part is required."
                 )
 
             latest_estimate = (
@@ -2845,6 +3308,7 @@ class EstimateGenerateView(APIView):
                     item.labour_rate,
                     item.discount_amount,
                     item.tax_percentage,
+                    item,
                 )
                 for item in work_items
             ]
@@ -2857,6 +3321,7 @@ class EstimateGenerateView(APIView):
                     item.unit_price,
                     item.discount_amount,
                     item.tax_percentage,
+                    item,
                 )
                 for item in part_items
             ]
@@ -2868,6 +3333,7 @@ class EstimateGenerateView(APIView):
                 unit_price,
                 discount,
                 tax_percentage,
+                source_item,
             ) in approved_items:
 
                 line_subtotal = (
@@ -2906,12 +3372,17 @@ class EstimateGenerateView(APIView):
                     "tax_percentage": tax_percentage,
                     "tax_amount": tax_amount,
                     "line_total": line_total,
+                    "job_work_item": (
+                        source_item if item_type == "WORK" else None
+                    ),
+                    "job_part_item": (
+                        source_item if item_type == "PART" else None
+                    ),
                 })
 
                 subtotal += line_subtotal
                 discount_total += discount
                 tax_total += tax_amount
-
             grand_total = (
                 subtotal - discount_total + tax_total
             )
@@ -3465,15 +3936,18 @@ class EstimatePDFView(APIView):
             content_type="application/pdf",
         )
 
+
 class PublicEstimateDetailView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
     def get_estimate(self, public_token, lock=False):
-        queryset = Estimate.objects.prefetch_related("items")
+        queryset = Estimate.objects.prefetch_related(
+            "items__decision_logs"
+        )
 
         if lock:
-            queryset = Estimate.objects.select_for_update()
+            queryset = queryset.select_for_update()
 
         return get_object_or_404(
             queryset,
@@ -3483,7 +3957,11 @@ class PublicEstimateDetailView(APIView):
     def get(self, request, public_token):
         estimate = self.get_estimate(public_token)
 
-        if estimate.status != Estimate.Status.SENT:
+        if estimate.status not in [
+            Estimate.Status.SENT,
+            Estimate.Status.APPROVED,
+            Estimate.Status.DECLINED,
+        ]:
             raise ValidationError(
                 "This estimate is no longer available for customer review."
             )
@@ -3493,21 +3971,45 @@ class PublicEstimateDetailView(APIView):
             status=status.HTTP_200_OK,
         )
 
-
     def post(self, request, public_token):
+        item_id = request.data.get("item_id")
         decision = request.data.get("decision")
+        customer_name = request.data.get("customer_name")
         notes = request.data.get("notes", "")
 
         if decision not in [
-            Estimate.Status.APPROVED,
-            Estimate.Status.DECLINED,
+            EstimateItemDecisionLog.Decision.APPROVED,
+            EstimateItemDecisionLog.Decision.DECLINED,
         ]:
-            raise ValidationError(
-                "Decision must be APPROVED or DECLINED."
-            )
+            raise ValidationError({
+                "decision": "Decision must be APPROVED or DECLINED."
+            })
+
+        if (
+            not isinstance(item_id, int)
+            or isinstance(item_id, bool)
+            or item_id <= 0
+        ):
+            raise ValidationError({
+                "item_id": "A valid estimate item ID is required."
+            })
+
+        if not isinstance(customer_name, str) or not customer_name.strip():
+            raise ValidationError({
+                "customer_name": "Customer name is required."
+            })
+
+        customer_name = customer_name.strip()
+
+        if len(customer_name) > 150:
+            raise ValidationError({
+                "customer_name": "Customer name cannot exceed 150 characters."
+            })
 
         if not isinstance(notes, str):
-            raise ValidationError("Notes must be text.")
+            raise ValidationError({
+                "notes": "Notes must be text."
+            })
 
         with transaction.atomic():
             estimate = self.get_estimate(
@@ -3517,17 +4019,127 @@ class PublicEstimateDetailView(APIView):
 
             if estimate.status != Estimate.Status.SENT:
                 raise ValidationError(
-                    "Only sent estimates can be approved or declined."
+                    "Only sent estimates can receive customer decisions."
                 )
 
-            EstimateDecisionLog.objects.create(
+            estimate_item = get_object_or_404(
+                EstimateItem.objects.select_for_update(),
+                pk=item_id,
                 estimate=estimate,
+            )
+
+            if EstimateItemDecisionLog.objects.filter(
+                estimate_item=estimate_item,
+            ).exists():
+                raise ValidationError({
+                    "decision": "A decision has already been recorded for this item."
+                })
+
+            if estimate_item.item_type == "WORK":
+                if not estimate_item.job_work_item_id:
+                    raise ValidationError({
+                        "item": "The source work item is no longer available."
+                    })
+
+                source_item = get_object_or_404(
+                    JobWorkItem.objects.select_for_update(),
+                    pk=estimate_item.job_work_item_id,
+                    job_card=estimate.job_card,
+                )
+
+                unit_price = source_item.labour_rate
+                item_type = ConsentLog.ItemType.WORK
+
+            elif estimate_item.item_type == "PART":
+                if not estimate_item.job_part_item_id:
+                    raise ValidationError({
+                        "item": "The source part item is no longer available."
+                    })
+
+                source_item = get_object_or_404(
+                    JobPartItem.objects.select_for_update(),
+                    pk=estimate_item.job_part_item_id,
+                    job_card=estimate.job_card,
+                )
+
+                unit_price = source_item.unit_price
+                item_type = ConsentLog.ItemType.PART
+
+            else:
+                raise ValidationError({
+                    "item": "Invalid estimate item type."
+                })
+
+            EstimateItemDecisionLog.objects.create(
+                estimate_item=estimate_item,
                 decision=decision,
+                customer_name=customer_name,
+                notes=notes,
+                customer_ip=request.META.get("REMOTE_ADDR"),
+            )
+
+            previous_round = ConsentLog.objects.filter(
+                job_card=estimate.job_card,
+                **(
+                    {"work_item": source_item}
+                    if item_type == ConsentLog.ItemType.WORK
+                    else {"part_item": source_item}
+                ),
+            ).aggregate(
+                max_round=Max("consent_round")
+            )["max_round"]
+
+            ConsentLog.objects.create(
+                job_card=estimate.job_card,
+                item_type=item_type,
+                work_item=(
+                    source_item
+                    if item_type == ConsentLog.ItemType.WORK
+                    else None
+                ),
+                part_item=(
+                    source_item
+                    if item_type == ConsentLog.ItemType.PART
+                    else None
+                ),
+                decision=decision,
+                consent_channel=ConsentLog.ConsentChannel.ONLINE,
+                consenting_person=customer_name,
+                customer_ip=request.META.get("REMOTE_ADDR"),
+                consent_round=(previous_round or 0) + 1,
+                quantity=estimate_item.quantity,
+                unit_price=estimate_item.unit_price,
+                discount_amount=estimate_item.discount_amount,
                 notes=notes,
             )
 
-            estimate.status = decision
-            estimate.save(update_fields=["status", "updated_at"])
+            source_item.consent_status = decision
+            source_item.save(
+                update_fields=["consent_status", "updated_at"]
+            )
+
+            remaining_items = estimate.items.exclude(
+                decision_logs__isnull=False
+            ).exists()
+
+            if not remaining_items:
+                has_approved_item = estimate.items.filter(
+                    decision_logs__decision=(
+                        EstimateItemDecisionLog.Decision.APPROVED
+                    )
+                ).exists()
+
+                estimate.status = (
+                    Estimate.Status.APPROVED
+                    if has_approved_item
+                    else Estimate.Status.DECLINED
+                )
+
+                estimate.save(
+                    update_fields=["status", "updated_at"]
+                )
+
+        estimate = self.get_estimate(public_token)
 
         return Response(
             PublicEstimateSerializer(estimate).data,

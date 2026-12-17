@@ -26,6 +26,9 @@ export default function TechnicianDashboard() {
   const [success, setSuccess] = useState('')
   const [searchTerm, setSearchTerm] = useState('')
   const [expandedJobId, setExpandedJobId] = useState(null)
+  const [repairNotes, setRepairNotes] = useState({})
+  const [repairSavingKey, setRepairSavingKey] = useState(null)
+  
 
   const loadJobs = useCallback(async () => {
     setLoading(true)
@@ -76,7 +79,7 @@ export default function TechnicianDashboard() {
         [jobId]: '',
       }))
 
-      setSuccess('Technical finding submitted for advisor review.')
+      setSuccess('Technical finding added successfully.')
       await loadJobs()
     } catch (err) {
       setError(
@@ -88,7 +91,164 @@ export default function TechnicianDashboard() {
       setSavingId(null)
     }
   }
+  async function handleSubmitInspection(jobId) {
+    setSavingId(jobId)
+    setError('')
+    setSuccess('')
 
+    try {
+      await api.post(
+        `/workshop/technician/job-cards/${jobId}/submit/`,
+        {}
+      )
+
+      setSuccess('Inspection submitted successfully for advisor review.')
+      await loadJobs()
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+        'Unable to submit the inspection. Please try again.'
+      )
+    } finally {
+      setSavingId(null)
+    }
+  }
+  const handleStartRepair = async (jobId, itemType, itemId) => {
+    const savingKey = `${jobId}-${itemType}-${itemId}`
+
+    try {
+      setRepairSavingKey(savingKey)
+      setError('')
+      setSuccess('')
+
+      await api.post(
+        `/workshop/technician/job-cards/${jobId}/repair-items/${itemType}/${itemId}/start/`
+      )
+
+      setSuccess('Repair started successfully.')
+      await loadJobs()
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+        'Unable to start repair. Please try again.'
+      )
+    } finally {
+      setRepairSavingKey(null)
+    }
+  }
+  const handleSubmitRepair = async (jobId, itemType, itemId) => {
+    const savingKey = `${jobId}-${itemType}-${itemId}`
+    const notesKey = `${itemType}-${itemId}`
+    const notes = repairNotes[notesKey] || ''
+
+    try {
+      setRepairSavingKey(savingKey)
+      setError('')
+      setSuccess('')
+
+      await api.post(
+        `/workshop/technician/job-cards/${jobId}/repair-items/${itemType}/${itemId}/submit/`,
+        {
+          repair_completion_notes: notes,
+        }
+      )
+
+      setSuccess('Repair submitted for advisor verification.')
+      setRepairNotes((prev) => ({
+        ...prev,
+        [notesKey]: '',
+      }))
+
+      await loadJobs()
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+        'Unable to submit repair. Please try again.'
+      )
+    } finally {
+      setRepairSavingKey(null)
+    }
+  }
+
+  const renderRepairControls = (job, item, itemType) => {
+    const savingKey = `${job.id}-${itemType}-${item.id}`
+    const notesKey = `${itemType}-${item.id}`
+    const repairStatus = item.repair_status || 'NOT_STARTED'
+    const consentStatus = item.consent_status || 'PENDING'
+    const isSaving = repairSavingKey === savingKey
+
+    return (
+      <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-medium text-gray-600">Customer decision:</span>
+          <span className="rounded-full bg-gray-200 px-2 py-1 text-xs font-medium">
+            {consentStatus.replaceAll('_', ' ')}
+          </span>
+
+          <span className="font-medium text-gray-600">Repair:</span>
+          <span className="rounded-full bg-blue-100 px-2 py-1 text-xs font-medium text-blue-800">
+            {repairStatus.replaceAll('_', ' ')}
+          </span>
+        </div>
+
+        {consentStatus !== 'APPROVED' && (
+          <p className="mt-2 text-xs text-amber-700">
+            Repair cannot begin until the customer approves this item.
+          </p>
+        )}
+
+        {consentStatus === 'APPROVED' &&
+          ['NOT_STARTED', 'NEEDS_REWORK'].includes(repairStatus) && (
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => handleStartRepair(job.id, itemType, item.id)}
+              className="mt-3 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {isSaving ? 'Starting...' : repairStatus === 'NEEDS_REWORK' ? 'Restart Repair' : 'Start Repair'}
+            </button>
+          )}
+
+        {consentStatus === 'APPROVED' && repairStatus === 'IN_PROGRESS' && (
+          <div className="mt-3 space-y-2">
+            <textarea
+              rows={2}
+              value={repairNotes[notesKey] || ''}
+              onChange={(event) =>
+                setRepairNotes((prev) => ({
+                  ...prev,
+                  [notesKey]: event.target.value,
+                }))
+              }
+              placeholder="Describe the completed repair work..."
+              maxLength={2000}
+              className="w-full rounded-lg border border-gray-300 p-2 text-sm focus:border-blue-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => handleSubmitRepair(job.id, itemType, item.id)}
+              className="rounded-lg bg-green-600 px-3 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+            >
+              {isSaving ? 'Submitting...' : 'Submit for Verification'}
+            </button>
+          </div>
+        )}
+
+        {repairStatus === 'SUBMITTED' && (
+          <p className="mt-2 text-sm text-blue-700">
+            Submitted. Waiting for advisor verification.
+          </p>
+        )}
+
+        {repairStatus === 'VERIFIED' && (
+          <p className="mt-2 text-sm font-medium text-green-700">
+            Verified by advisor.
+          </p>
+        )}
+      </div>
+    )
+  }
   async function handleLogout() {
     await logout()
     navigate('/login')
@@ -292,9 +452,15 @@ export default function TechnicianDashboard() {
                           </td>
 
                           <td className="px-4 py-4">
-                            <span className="inline-flex rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-                              {job.status}
-                            </span>
+                            <div className="flex flex-col items-start gap-2">
+                              <span className="inline-flex rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
+                                {job.status}
+                              </span>
+
+                              <span className="inline-flex rounded-full bg-purple-50 px-3 py-1 text-xs font-semibold text-purple-700">
+                                Technician: {job.technician_status?.replace(/_/g, ' ') || 'NOT STARTED'}
+                              </span>
+                            </div>
                           </td>
 
                           <td className="px-4 py-4 text-slate-600">
@@ -353,86 +519,158 @@ export default function TechnicianDashboard() {
                                   )}
                                 </section>
 
-                                {/* EXISTING WORK ITEMS */}
+                                {/* WORK ITEMS AND REPAIR PROGRESS */}
                                 <section>
                                   <h4 className="font-semibold text-slate-800">
-                                    Existing Work Items
+                                    Work Items & Repair Progress
                                   </h4>
 
                                   {job.work_items?.length ? (
-                                    <ul className="mt-3 space-y-2">
+                                    <div className="mt-3 space-y-3">
                                       {job.work_items.map((item) => (
-                                        <li
+                                        <div
                                           key={item.id}
-                                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
+                                          className="rounded-lg border border-slate-200 bg-white p-3"
                                         >
-                                          <div>
-                                            <p className="text-sm font-medium text-slate-800">
-                                              {item.service_item_name ||
-                                                item.custom_label ||
-                                                'Technical finding'}
+                                          <p className="text-sm font-medium text-slate-800">
+                                            {item.service_item_name ||
+                                              item.custom_label ||
+                                              'Technical finding'}
+                                          </p>
+
+                                          {item.custom_label && item.service_item_name && (
+                                            <p className="mt-1 text-xs text-slate-500">
+                                              Finding: {item.custom_label}
                                             </p>
+                                          )}
 
-                                            {item.custom_label && item.service_item_name && (
-                                              <p className="mt-1 text-xs text-slate-500">
-                                                Finding: {item.custom_label}
-                                              </p>
-                                            )}
-                                          </div>
-
-                                          <span className="rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-700">
-                                            {item.consent_status}
-                                          </span>
-                                        </li>
+                                          {renderRepairControls(job, item, 'work')}
+                                        </div>
                                       ))}
-                                    </ul>
+                                    </div>
                                   ) : (
-                                    <p className="mt-2 text-sm text-slate-500">
-                                      No work items recorded yet.
+                                    <p className="mt-3 text-sm text-slate-500">
+                                      No work items assigned yet.
                                     </p>
                                   )}
                                 </section>
 
-                                {/* REPORT FINDING */}
-                                <section className="border-t border-slate-200 pt-5 lg:col-span-2">
+                                {/* PARTS AND REPAIR PROGRESS */}
+                                <section>
                                   <h4 className="font-semibold text-slate-800">
-                                    Report Additional Finding
+                                    Parts & Repair Progress
                                   </h4>
 
-                                  <textarea
-                                    id={`finding-${job.id}`}
-                                    rows={3}
-                                    maxLength={200}
-                                    value={descriptions[job.id] || ''}
-                                    onChange={(event) =>
-                                      setDescriptions((previous) => ({
-                                        ...previous,
-                                        [job.id]: event.target.value,
-                                      }))
-                                    }
-                                    placeholder="Describe the technical issue (5–200 characters)"
-                                    className="mt-3 w-full rounded-lg border border-slate-300 bg-white p-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                                  />
+                                  {job.part_items?.length ? (
+                                    <div className="mt-3 space-y-3">
+                                      {job.part_items.map((item) => (
+                                        <div
+                                          key={item.id}
+                                          className="rounded-lg border border-slate-200 bg-white p-3"
+                                        >
+                                          <p className="text-sm font-medium text-slate-800">
+                                            {item.part_name || 'Unnamed part'}
+                                          </p>
 
-                                  <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
-                                    <span className="text-xs text-slate-500">
-                                      {(descriptions[job.id] || '').length}/200 characters
-                                    </span>
+                                          {item.part_code && (
+                                            <p className="mt-1 text-xs text-slate-500">
+                                              Part code: {item.part_code}
+                                            </p>
+                                          )}
 
-                                    <button
-                                      type="button"
-                                      onClick={() => handleAddFinding(job.id)}
-                                      disabled={savingId === job.id}
-                                      className="flex min-h-10 items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-                                    >
-                                      {savingId === job.id ? (
-                                        <LoaderCircle size={17} className="animate-spin" />
-                                      ) : (
-                                        <Plus size={17} />
-                                      )}
-                                      Submit Finding
-                                    </button>
+                                          <p className="mt-1 text-xs text-slate-500">
+                                            Quantity: {item.quantity}
+                                          </p>
+
+                                          {renderRepairControls(job, item, 'part')}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <p className="mt-3 text-sm text-slate-500">
+                                      No parts assigned yet.
+                                    </p>
+                                  )}
+                                </section>
+
+                                {/* TECHNICIAN INSPECTION WORKFLOW */}
+                                <section className="border-t border-slate-200 pt-5 lg:col-span-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-3">
+                                    <div>
+                                      <h4 className="font-semibold text-slate-800">
+                                        Technician Inspection
+                                      </h4>
+
+                                      <p className="mt-1 text-sm text-slate-500">
+                                        Status: {job.technician_status?.replace(/_/g, ' ') || 'NOT STARTED'}
+                                      </p>
+                                    </div>
+
+                                    {['NOT_STARTED', 'IN_PROGRESS'].includes(job.technician_status) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSubmitInspection(job.id)}
+                                        disabled={savingId === job.id}
+                                        className="flex min-h-10 items-center gap-2 rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-700 disabled:opacity-50"
+                                      >
+                                        {savingId === job.id ? (
+                                          <LoaderCircle size={17} className="animate-spin" />
+                                        ) : (
+                                          <ClipboardList size={17} />
+                                        )}
+                                        Submit Inspection
+                                      </button>
+                                    )}
                                   </div>
+
+                                  {['NOT_STARTED', 'IN_PROGRESS'].includes(job.technician_status) ? (
+                                    <div className="mt-5">
+                                      <h4 className="font-semibold text-slate-800">
+                                        Report Additional Finding
+                                      </h4>
+
+                                      <textarea
+                                        id={`finding-${job.id}`}
+                                        rows={3}
+                                        maxLength={200}
+                                        value={descriptions[job.id] || ''}
+                                        onChange={(event) =>
+                                          setDescriptions((previous) => ({
+                                            ...previous,
+                                            [job.id]: event.target.value,
+                                          }))
+                                        }
+                                        placeholder="Describe the technical issue (5–200 characters)"
+                                        className="mt-3 w-full rounded-lg border border-slate-300 bg-white p-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                                      />
+
+                                      <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+                                        <span className="text-xs text-slate-500">
+                                          {(descriptions[job.id] || '').length}/200 characters
+                                        </span>
+
+                                        <button
+                                          type="button"
+                                          onClick={() => handleAddFinding(job.id)}
+                                          disabled={savingId === job.id}
+                                          className="flex min-h-10 items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                                        >
+                                          {savingId === job.id ? (
+                                            <LoaderCircle size={17} className="animate-spin" />
+                                          ) : (
+                                            <Plus size={17} />
+                                          )}
+                                          Submit Finding
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <p className="mt-4 rounded-lg bg-slate-100 p-3 text-sm text-slate-600">
+                                      {job.technician_status === 'SUBMITTED'
+                                        ? 'Inspection submitted. Waiting for advisor review.'
+                                        : 'Inspection reviewed by the advisor. No further findings can be added.'}
+                                    </p>
+                                  )}
                                 </section>
                               </div>
                             </td>

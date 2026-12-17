@@ -62,9 +62,13 @@ from .views import (
     PublicConsentRequestDetailView,
     TechnicianJobCardListView,
     TechnicianFindingCreateView,
+    TechnicianWorkSubmitView,
     
     AdvisorReviewTechnicianFindingView,
-    
+    AdvisorReviewTechnicianWorkView,
+    TechnicianRepairStartView,
+    TechnicianRepairSubmitView,
+    AdvisorRepairReviewView,
 
 
 )
@@ -401,14 +405,40 @@ urlpatterns = [
         name="technician-job-card-list",
     ),
     path(
+        "technician/job-cards/<int:job_card_id>/repair-items/<str:item_type>/<int:item_id>/start/",
+        TechnicianRepairStartView.as_view(),
+        name="technician-repair-start",
+    ),
+    path(
+        "technician/job-cards/<int:job_card_id>/repair-items/<str:item_type>/<int:item_id>/submit/",
+        TechnicianRepairSubmitView.as_view(),
+        name="technician-repair-submit",
+    ),
+    path(
         "technician/job-cards/<int:job_card_id>/findings/",
         TechnicianFindingCreateView.as_view(),
         name="technician-finding-create",
     ),
+    path(
+        "technician/job-cards/<int:job_card_id>/submit/",
+        TechnicianWorkSubmitView.as_view(),
+        name="technician-work-submit",
+    ),
        
-        path(
+    path(
         "job-cards/<int:job_card_id>/work-items/<int:item_id>/review/",
         AdvisorReviewTechnicianFindingView.as_view(),
         name="review-technician-finding",
+    ),
+
+    path(
+        "job-cards/<int:job_card_id>/technician-review/",
+        AdvisorReviewTechnicianWorkView.as_view(),
+        name="review-technician-work",
+    ),
+    path(
+        "job-cards/<int:job_card_id>/repair-items/<str:item_type>/<int:item_id>/review/",
+        AdvisorRepairReviewView.as_view(),
+        name="advisor-repair-review",
     ),
 ]

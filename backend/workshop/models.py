@@ -164,6 +164,23 @@ class AuditLog(models.Model):
             "Technician Work Reviewed",
         )
 
+        REPAIR_ITEM_STARTED = (
+            "REPAIR_ITEM_STARTED",
+            "Repair Item Started",
+        )
+        REPAIR_ITEM_SUBMITTED = (
+            "REPAIR_ITEM_SUBMITTED",
+            "Repair Item Submitted",
+        )
+        REPAIR_ITEM_VERIFIED = (
+            "REPAIR_ITEM_VERIFIED",
+            "Repair Item Verified",
+        )
+        REPAIR_ITEM_RETURNED = (
+            "REPAIR_ITEM_RETURNED",
+            "Repair Item Returned for Rework",
+        )
+
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -1546,6 +1563,13 @@ class JobPhoto(models.Model):
 
 
 class JobWorkItem(models.Model):
+        
+    class RepairStatus(models.TextChoices):
+        NOT_STARTED = "NOT_STARTED", "Not Started"
+        IN_PROGRESS = "IN_PROGRESS", "In Progress"
+        SUBMITTED = "SUBMITTED", "Submitted for Verification"
+        VERIFIED = "VERIFIED", "Verified"
+        NEEDS_REWORK = "NEEDS_REWORK", "Needs Rework"
 
     class ConsentStatus(models.TextChoices):
         PENDING = "PENDING", "Pending"
@@ -1628,6 +1652,41 @@ class JobWorkItem(models.Model):
         default=0,
     )
 
+    repair_status = models.CharField(
+        max_length=20,
+        choices=RepairStatus.choices,
+        default=RepairStatus.NOT_STARTED,
+    )
+
+    repair_submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="submitted_repair_work_items",
+    )
+
+    repair_submitted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    repair_verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="verified_repair_work_items",
+    )
+
+    repair_verified_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    repair_completion_notes = models.TextField(blank=True)
+    repair_review_notes = models.TextField(blank=True)
+
     consent_status = models.CharField(
         max_length=20,
         choices=ConsentStatus.choices,
@@ -1660,6 +1719,13 @@ class JobWorkItem(models.Model):
 
 
 class JobPartItem(models.Model):
+
+    class RepairStatus(models.TextChoices):
+        NOT_STARTED = "NOT_STARTED", "Not Started"
+        IN_PROGRESS = "IN_PROGRESS", "In Progress"
+        SUBMITTED = "SUBMITTED", "Submitted for Verification"
+        VERIFIED = "VERIFIED", "Verified"
+        NEEDS_REWORK = "NEEDS_REWORK", "Needs Rework"
 
     class ConsentStatus(models.TextChoices):
         PENDING = "PENDING", "Pending"
@@ -1745,6 +1811,40 @@ class JobPartItem(models.Model):
         choices=ConsentStatus.choices,
         default=ConsentStatus.PENDING,
     )
+    repair_status = models.CharField(
+        max_length=20,
+        choices=RepairStatus.choices,
+        default=RepairStatus.NOT_STARTED,
+    )
+
+    repair_submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="submitted_repair_part_items",
+    )
+
+    repair_submitted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    repair_verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="verified_repair_part_items",
+    )
+
+    repair_verified_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    repair_completion_notes = models.TextField(blank=True)
+    repair_review_notes = models.TextField(blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -2342,6 +2442,22 @@ class EstimateItem(models.Model):
         related_name="items",
     )
 
+    job_work_item = models.ForeignKey(
+        JobWorkItem,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="estimate_items",
+    )
+
+    job_part_item = models.ForeignKey(
+        JobPartItem,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="estimate_items",
+    )
+
     item_type = models.CharField(
         max_length=10,
         choices=ItemType.choices,
@@ -2464,7 +2580,77 @@ class EstimateDecisionLog(models.Model):
 
     def __str__(self):
         return f"{self.estimate.estimate_number} - {self.decision}"
+class EstimateItemDecisionLogQuerySet(models.QuerySet):
 
+    def update(self, **kwargs):
+        raise ValidationError(
+            "Estimate item decision logs cannot be modified."
+        )
+
+    def delete(self):
+        raise ValidationError(
+            "Estimate item decision logs cannot be deleted."
+        )
+
+
+class EstimateItemDecisionLog(models.Model):
+
+    objects = EstimateItemDecisionLogQuerySet.as_manager()
+
+    class Decision(models.TextChoices):
+        APPROVED = "APPROVED", "Approved"
+        DECLINED = "DECLINED", "Declined"
+
+    estimate_item = models.ForeignKey(
+        EstimateItem,
+        on_delete=models.PROTECT,
+        related_name="decision_logs",
+    )
+
+    decision = models.CharField(
+        max_length=20,
+        choices=Decision.choices,
+    )
+
+    customer_name = models.CharField(
+        max_length=150,
+    )
+
+    notes = models.TextField(blank=True)
+
+    customer_ip = models.GenericIPAddressField(
+        null=True,
+        blank=True,
+    )
+
+    recorded_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    class Meta:
+        ordering = ["recorded_at"]
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            raise ValidationError(
+                "Estimate item decision logs cannot be modified."
+            )
+
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Estimate item decision logs cannot be deleted."
+        )
+
+    def __str__(self):
+        return (
+            f"{self.estimate_item.estimate.estimate_number} - "
+            f"{self.estimate_item.description} - {self.decision}"
+        )
+    
 
 class EstimateAdvisedItem(models.Model):
     class ItemType(models.TextChoices):
