@@ -46,6 +46,9 @@ from .models import (
     EstimateItem,
     ConsentRequest,
     ConsentRequestItem,
+    FinalBill,
+    FinalBillItem,
+    FinancialYearSequence,
 )
 
 User = get_user_model()
@@ -3677,6 +3680,76 @@ class WorksheetAPITests(APITestCase):
         return consent_request, work_item, part_item
 
 
+    def test_completed_consent_link_can_be_reopened_read_only(self):
+        consent_request, work_item, part_item = (
+            self.create_public_consent_request()
+        )
+
+        work_snapshot = ConsentRequestItem.objects.get(
+            consent_request=consent_request,
+            item_type=ConsentRequestItem.ItemType.WORK,
+        )
+
+        part_snapshot = ConsentRequestItem.objects.get(
+            consent_request=consent_request,
+            item_type=ConsentRequestItem.ItemType.PART,
+        )
+
+        url = reverse(
+            "public-consent-detail",
+            kwargs={"token": consent_request.token},
+        )
+
+        self.client.force_authenticate(user=None)
+
+        post_response = self.client.post(
+            url,
+            {
+                "customer_name": "Test Customer",
+                "approved_item_ids": [work_snapshot.id],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            post_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        # Reopen the same public link after completion.
+        get_response = self.client.get(url)
+
+        self.assertEqual(
+            get_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(
+            get_response.data["consent_request"]["status"],
+            ConsentRequest.Status.COMPLETED,
+        )
+
+        returned_items = {
+            item["id"]: item
+            for item in get_response.data["items"]
+        }
+
+        self.assertEqual(
+            returned_items[work_snapshot.id]["consent_status"],
+            JobWorkItem.ConsentStatus.APPROVED,
+        )
+
+        self.assertEqual(
+            returned_items[part_snapshot.id]["consent_status"],
+            JobPartItem.ConsentStatus.DECLINED,
+        )
+
+        self.assertEqual(
+            len(get_response.data["pending_items"]),
+            0,
+        )
+
+
     def test_new_consent_request_cancels_previous_pending_request(self):
         first_request, work_item, part_item = (
             self.create_public_consent_request()
@@ -5164,6 +5237,10 @@ class WorksheetAPITests(APITestCase):
             job_card=self.job_card,
             created_by=self.advisor,
             status=Estimate.Status.SENT,
+            subtotal=Decimal("500.00"),
+            discount_total=Decimal("0.00"),
+            tax_total=Decimal("90.00"),
+            grand_total=Decimal("590.00"),
         )
 
         work_item = JobWorkItem.objects.create(
@@ -5248,6 +5325,13 @@ class WorksheetAPITests(APITestCase):
             )
         )
 
+        # Set the original estimate snapshot amounts.
+        estimate.subtotal = Decimal("500.00")
+        estimate.discount_total = Decimal("0.00")
+        estimate.tax_total = Decimal("90.00")
+        estimate.grand_total = Decimal("590.00")
+        # Preserve the original estimate values.
+        original_grand_total = estimate.grand_total
         response = self.client.post(
             reverse(
                 "public-estimate-detail",
@@ -5270,6 +5354,50 @@ class WorksheetAPITests(APITestCase):
         self.assertEqual(
             work_item.consent_status,
             JobWorkItem.ConsentStatus.DECLINED,
+        )
+
+        # Original estimate amounts must remain unchanged.
+        self.assertEqual(estimate.grand_total, original_grand_total)
+
+        # Declined item must be excluded from revised totals.
+        revised_totals = estimate.get_revised_totals()
+
+        self.assertEqual(revised_totals["subtotal"], Decimal("0.00"))
+        self.assertEqual(
+            revised_totals["discount_total"],
+            Decimal("0.00"),
+        )
+        self.assertEqual(revised_totals["tax_total"], Decimal("0.00"))
+        self.assertEqual(revised_totals["grand_total"], Decimal("0.00"))
+
+        # Public estimate GET must return revised totals.
+        public_response = self.client.get(
+            reverse(
+                "public-estimate-detail",
+                kwargs={"public_token": estimate.public_token},
+            )
+        )
+
+        self.assertEqual(
+            public_response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            public_response.data["grand_total"],
+            Decimal("0.00"),
+        )
+        self.assertEqual(
+            public_response.data["original_grand_total"],
+            "590.00",
+        )
+
+        # Verify the decision was recorded.
+        self.assertTrue(
+            EstimateItemDecisionLog.objects.filter(
+                estimate_item=estimate_item,
+                decision="DECLINED",
+                customer_name="Worksheet Customer",
+            ).exists()
         )
 
     def test_customer_cannot_decide_estimate_item_twice(self):
@@ -5494,6 +5622,47 @@ class WorksheetAPITests(APITestCase):
             Estimate.Status.SENT,
         )
 
+    def test_estimate_management_shows_revised_total_after_decline(self):
+        estimate, work_item, estimate_item = (
+            self.create_public_estimate_with_work_item(
+                "EST-REVISED-LIST-001"
+            )
+        )
+
+        decline_response = self.client.post(
+            reverse(
+                "public-estimate-detail",
+                kwargs={"public_token": estimate.public_token},
+            ),
+            {
+                "item_id": estimate_item.id,
+                "decision": "DECLINED",
+                "customer_name": "Worksheet Customer",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            decline_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(reverse("estimate-list"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+        estimate_data = response.data[0]
+
+        self.assertEqual(
+            estimate_data["estimate_number"],
+            "EST-REVISED-LIST-001",
+        )
+        self.assertEqual(estimate_data["original_grand_total"], "590.00")
+        self.assertEqual(estimate_data["grand_total"], "0.00")
+
     def test_staff_can_list_estimates(self):
         Estimate.objects.create(
             estimate_number="EST-LIST-001",
@@ -5556,6 +5725,79 @@ class WorksheetAPITests(APITestCase):
             Estimate.Status.DRAFT,
         )
 
+    def test_estimate_pdf_uses_revised_total_for_mixed_decisions(self):
+        estimate = Estimate.objects.create(
+            estimate_number="EST-PDF-REVISED-001",
+            version=1,
+            job_card=self.job_card,
+            subtotal=Decimal("1000.00"),
+            discount_total=Decimal("0.00"),
+            tax_total=Decimal("180.00"),
+            grand_total=Decimal("1180.00"),
+            created_by=self.advisor,
+            status=Estimate.Status.SENT,
+        )
+
+        approved_item = EstimateItem.objects.create(
+            estimate=estimate,
+            item_type=EstimateItem.ItemType.WORK,
+            description="Approved Service",
+            quantity=Decimal("1.00"),
+            unit_price=Decimal("500.00"),
+            discount_amount=Decimal("0.00"),
+            tax_percentage=Decimal("18.00"),
+            tax_amount=Decimal("90.00"),
+            line_total=Decimal("590.00"),
+        )
+
+        declined_item = EstimateItem.objects.create(
+            estimate=estimate,
+            item_type=EstimateItem.ItemType.WORK,
+            description="Declined Service",
+            quantity=Decimal("1.00"),
+            unit_price=Decimal("500.00"),
+            discount_amount=Decimal("0.00"),
+            tax_percentage=Decimal("18.00"),
+            tax_amount=Decimal("90.00"),
+            line_total=Decimal("590.00"),
+        )
+
+        EstimateItemDecisionLog.objects.create(
+            estimate_item=approved_item,
+            decision=EstimateItemDecisionLog.Decision.APPROVED,
+            customer_name="Worksheet Customer",
+        )
+
+        EstimateItemDecisionLog.objects.create(
+            estimate_item=declined_item,
+            decision=EstimateItemDecisionLog.Decision.DECLINED,
+            customer_name="Worksheet Customer",
+        )
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(
+            reverse("estimate-pdf", kwargs={"estimate_id": estimate.id})
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+
+        pdf_content = b"".join(response.streaming_content)
+
+        self.assertTrue(pdf_content.startswith(b"%PDF"))
+        self.assertIn(b"EST-PDF-REVISED-001", pdf_content)
+
+        revised_totals = estimate.get_revised_totals()
+
+        self.assertEqual(
+            revised_totals["grand_total"],
+            Decimal("590.00"),
+        )
+        self.assertEqual(
+            estimate.grand_total,
+            Decimal("1180.00"),
+        )
 
     def test_advisor_can_download_estimate_pdf(self):
         estimate = Estimate.objects.create(
@@ -7118,6 +7360,36 @@ class RepairWorkflowAPITests(APITestCase):
         source_item.consent_status = source_item.ConsentStatus.APPROVED
         source_item.save(update_fields=["consent_status", "updated_at"])
 
+    def verify_repair_item(self, source_item):
+        source_item.repair_status = source_item.RepairStatus.VERIFIED
+        source_item.save(
+            update_fields=["repair_status", "updated_at"]
+        )
+
+    def prepare_approved_verified_work(self):
+        self.approve_estimate_item(
+            self.work_estimate_item,
+            self.work_item,
+        )
+        self.verify_repair_item(self.work_item)
+
+    def prepare_approved_verified_items(self):
+        self.approve_estimate_item(
+            self.work_estimate_item,
+            self.work_item,
+        )
+        self.approve_estimate_item(
+            self.part_estimate_item,
+            self.part_item,
+        )
+        self.verify_repair_item(self.work_item)
+        self.verify_repair_item(self.part_item)
+
+    def final_bill_url(self):
+        return (
+            f"/api/workshop/job-cards/{self.job_card.id}/final-bill/"
+        )
+
     def work_url(self, action, item_id):
         return (
             f"{self.start_url}/work/{item_id}/{action}/"
@@ -7409,3 +7681,517 @@ class RepairWorkflowAPITests(APITestCase):
         )
 
 
+    def test_advisor_can_generate_final_bill_after_repair_verification(self):
+        self.prepare_approved_verified_items()
+
+        self.estimate.status = Estimate.Status.APPROVED
+        self.estimate.save(update_fields=["status", "updated_at"])
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.final_bill_url(),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        final_bill = FinalBill.objects.get(job_card=self.job_card)
+
+        self.assertEqual(final_bill.estimate, self.estimate)
+        self.assertEqual(final_bill.status, FinalBill.Status.DRAFT)
+        self.assertEqual(final_bill.bill_number, response.data["bill_number"])
+        self.assertEqual(final_bill.grand_total, Decimal("1003.00"))
+        self.assertEqual(final_bill.items.count(), 2)
+
+        self.assertEqual(
+            response.data["approved_item_count"],
+            2,
+        )
+
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor=self.advisor,
+                action=AuditLog.Action.FINAL_BILL_GENERATED,
+                target_id=str(final_bill.id),
+            ).exists()
+        )
+
+    def test_final_bill_is_blocked_when_approved_repair_is_not_verified(self):
+        self.prepare_approved_verified_items()
+
+        self.part_item.repair_status = (
+            JobPartItem.RepairStatus.IN_PROGRESS
+        )
+        self.part_item.save(
+            update_fields=["repair_status", "updated_at"]
+        )
+
+        self.estimate.status = Estimate.Status.APPROVED
+        self.estimate.save(update_fields=["status", "updated_at"])
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.final_bill_url(),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertFalse(
+            FinalBill.objects.filter(job_card=self.job_card).exists()
+        )
+
+    def test_final_bill_excludes_declined_estimate_items(self):
+        self.prepare_approved_verified_work()
+
+        EstimateItemDecisionLog.objects.create(
+            estimate_item=self.part_estimate_item,
+            decision=EstimateItemDecisionLog.Decision.DECLINED,
+            customer_name=self.customer.name,
+            notes="Customer declined this part.",
+        )
+
+        self.estimate.status = Estimate.Status.APPROVED
+        self.estimate.save(update_fields=["status", "updated_at"])
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.final_bill_url(),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        final_bill = FinalBill.objects.get(job_card=self.job_card)
+
+        self.assertEqual(final_bill.items.count(), 1)
+        self.assertEqual(final_bill.grand_total, Decimal("708.00"))
+        self.assertEqual(
+            list(final_bill.items.values_list("description", flat=True)),
+            ["Engine Repair"],
+        )
+
+    def test_final_bill_cannot_be_generated_twice(self):
+        self.prepare_approved_verified_items()
+
+        self.estimate.status = Estimate.Status.APPROVED
+        self.estimate.save(update_fields=["status", "updated_at"])
+
+        self.client.force_authenticate(user=self.advisor)
+
+        first_response = self.client.post(
+            self.final_bill_url(),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        second_response = self.client.post(
+            self.final_bill_url(),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertEqual(
+            FinalBill.objects.filter(job_card=self.job_card).count(),
+            1,
+        )
+
+    def test_final_bill_is_blocked_when_estimate_is_not_approved(self):
+        self.prepare_approved_verified_items()
+
+        self.estimate.status = Estimate.Status.SENT
+        self.estimate.save(update_fields=["status", "updated_at"])
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.final_bill_url(),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertFalse(
+            FinalBill.objects.filter(job_card=self.job_card).exists()
+        )
+
+    def test_final_bill_is_blocked_when_no_items_are_approved(self):
+        EstimateItemDecisionLog.objects.create(
+            estimate_item=self.work_estimate_item,
+            decision=EstimateItemDecisionLog.Decision.DECLINED,
+            customer_name=self.customer.name,
+            notes="Customer declined the work.",
+        )
+        EstimateItemDecisionLog.objects.create(
+            estimate_item=self.part_estimate_item,
+            decision=EstimateItemDecisionLog.Decision.DECLINED,
+            customer_name=self.customer.name,
+            notes="Customer declined the part.",
+        )
+
+        self.estimate.status = Estimate.Status.APPROVED
+        self.estimate.save(update_fields=["status", "updated_at"])
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.final_bill_url(),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertFalse(
+            FinalBill.objects.filter(job_card=self.job_card).exists()
+        )
+
+    def test_technician_cannot_generate_final_bill(self):
+        self.prepare_approved_verified_items()
+
+        self.estimate.status = Estimate.Status.APPROVED
+        self.estimate.save(update_fields=["status", "updated_at"])
+
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.post(
+            self.final_bill_url(),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.assertFalse(
+            FinalBill.objects.filter(job_card=self.job_card).exists()
+        )
+
+    def create_draft_final_bill(self):
+        self.prepare_approved_verified_items()
+
+        self.estimate.status = Estimate.Status.APPROVED
+        self.estimate.save(update_fields=["status", "updated_at"])
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            self.final_bill_url(),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        return FinalBill.objects.get(job_card=self.job_card)
+
+    def test_admin_and_advisor_can_list_final_bills(self):
+        self.create_draft_final_bill()
+
+        list_url = "/api/workshop/final-bills/"
+
+        for user in [self.admin, self.advisor]:
+            self.client.force_authenticate(user=user)
+
+            response = self.client.get(list_url)
+
+            self.assertEqual(
+                response.status_code,
+                status.HTTP_200_OK,
+            )
+            self.assertEqual(len(response.data), 1)
+            self.assertEqual(
+                response.data[0]["bill_number"],
+                FinalBill.objects.get(
+                    job_card=self.job_card
+                ).bill_number,
+            )
+
+    def test_technician_cannot_list_final_bills(self):
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.get(
+            "/api/workshop/final-bills/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_advisor_can_send_draft_final_bill(self):
+        final_bill = self.create_draft_final_bill()
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.post(
+            f"/api/workshop/final-bills/{final_bill.id}/send/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        final_bill.refresh_from_db()
+
+        self.assertEqual(
+            final_bill.status,
+            FinalBill.Status.SENT,
+        )
+        self.assertIsNotNone(final_bill.sent_at)
+
+        self.assertTrue(
+            AuditLog.objects.filter(
+                actor=self.advisor,
+                action=AuditLog.Action.FINAL_BILL_SENT,
+                target_id=str(final_bill.id),
+            ).exists()
+        )
+
+    def test_sent_final_bill_cannot_be_sent_again(self):
+        final_bill = self.create_draft_final_bill()
+
+        self.client.force_authenticate(user=self.advisor)
+
+        send_url = (
+            f"/api/workshop/final-bills/{final_bill.id}/send/"
+        )
+
+        first_response = self.client.post(
+            send_url,
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            first_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        second_response = self.client.post(
+            send_url,
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            second_response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        final_bill.refresh_from_db()
+
+        self.assertEqual(
+            final_bill.status,
+            FinalBill.Status.SENT,
+        )
+
+    def test_customer_can_view_sent_final_bill_using_public_token(self):
+        final_bill = self.create_draft_final_bill()
+
+        self.client.post(
+            f"/api/workshop/final-bills/{final_bill.id}/send/",
+            {},
+            format="json",
+        )
+
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            reverse(
+                "public-final-bill-detail",
+                kwargs={"public_token": final_bill.public_token},
+            )
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response.data["bill_number"],
+            final_bill.bill_number,
+        )
+        self.assertEqual(
+            response.data["status"],
+            FinalBill.Status.SENT,
+        )
+        self.assertIn("items", response.data)
+        self.assertIn("workshop", response.data)
+        self.assertNotIn("public_token", response.data)
+        self.assertNotIn("created_by", response.data)
+        self.assertIsNone(response.data["pdf_file"])
+
+    def test_customer_cannot_view_draft_final_bill(self):
+        final_bill = self.create_draft_final_bill()
+
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            reverse(
+                "public-final-bill-detail",
+                kwargs={"public_token": final_bill.public_token},
+            )
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_public_final_bill_rejects_invalid_token(self):
+        import uuid
+
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            reverse(
+                "public-final-bill-detail",
+                kwargs={"public_token": uuid.uuid4()},
+            )
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_customer_can_view_sent_final_bill_without_pdf(self):
+        final_bill = self.create_draft_final_bill()
+
+        self.client.force_authenticate(user=self.advisor)
+
+        send_response = self.client.post(
+            f"/api/workshop/final-bills/{final_bill.id}/send/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(
+            send_response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            reverse(
+                "public-final-bill-detail",
+                kwargs={"public_token": final_bill.public_token},
+            )
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertIsNone(response.data["pdf_file"])
+
+
+    def test_advisor_can_download_final_bill_pdf(self):
+        final_bill = self.create_draft_final_bill()
+
+        self.client.force_authenticate(user=self.advisor)
+
+        response = self.client.get(
+            reverse(
+                "final-bill-pdf",
+                kwargs={"final_bill_id": final_bill.id},
+            )
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            response["Content-Type"],
+            "application/pdf",
+        )
+        expected_filename = (
+            f"{final_bill.bill_number.replace('/', '-')}.pdf"
+        )
+
+        self.assertIn(
+            expected_filename,
+            response["Content-Disposition"],
+        )
+
+        pdf_content = b"".join(response.streaming_content)
+
+        self.assertTrue(pdf_content.startswith(b"%PDF"))
+
+        final_bill.refresh_from_db()
+
+        self.assertEqual(
+            final_bill.status,
+            FinalBill.Status.DRAFT,
+        )
+
+    def test_technician_cannot_download_final_bill_pdf(self):
+        final_bill = self.create_draft_final_bill()
+
+        self.client.force_authenticate(user=self.technician)
+
+        response = self.client.get(
+            reverse(
+                "final-bill-pdf",
+                kwargs={"final_bill_id": final_bill.id},
+            )
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_unauthenticated_user_cannot_download_final_bill_pdf(self):
+        final_bill = self.create_draft_final_bill()
+
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            reverse(
+                "final-bill-pdf",
+                kwargs={"final_bill_id": final_bill.id},
+            )
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )

@@ -29,6 +29,8 @@ from .models import (
     EstimateComplaint,
     EstimateItem,
     EstimateItemDecisionLog,
+    FinalBill,
+    FinalBillItem,
 
     ServicePartKit,
     WorkshopSettings,
@@ -1671,6 +1673,47 @@ class EstimateAdvisedItemSerializer(serializers.ModelSerializer):
 
 
 class EstimateSerializer(serializers.ModelSerializer):
+    original_subtotal = serializers.DecimalField(
+        source="subtotal",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    original_discount_total = serializers.DecimalField(
+        source="discount_total",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    original_tax_total = serializers.DecimalField(
+        source="tax_total",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    original_grand_total = serializers.DecimalField(
+        source="grand_total",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+
+    subtotal = serializers.SerializerMethodField()
+    discount_total = serializers.SerializerMethodField()
+    tax_total = serializers.SerializerMethodField()
+    grand_total = serializers.SerializerMethodField()
+
+    def get_subtotal(self, obj):
+        return format(obj.get_revised_totals()["subtotal"], ".2f")
+
+    def get_discount_total(self, obj):
+        return format(obj.get_revised_totals()["discount_total"], ".2f")
+
+    def get_tax_total(self, obj):
+        return format(obj.get_revised_totals()["tax_total"], ".2f")
+
+    def get_grand_total(self, obj):
+        return format(obj.get_revised_totals()["grand_total"], ".2f")
     items = EstimateItemSerializer(many=True, read_only=True)
     complaints = EstimateComplaintSerializer(many=True, read_only=True)
     advised_items = EstimateAdvisedItemSerializer(many=True, read_only=True)
@@ -1740,6 +1783,10 @@ class EstimateSerializer(serializers.ModelSerializer):
             "superseded",
             "valid_until",
             "terms_text",
+            "original_subtotal",
+            "original_discount_total",
+            "original_tax_total",
+            "original_grand_total",
             "subtotal",
             "discount_total",
             "tax_total",
@@ -1759,6 +1806,47 @@ class EstimateSerializer(serializers.ModelSerializer):
 
 
 class PublicEstimateSerializer(serializers.ModelSerializer):
+    original_subtotal = serializers.DecimalField(
+        source="subtotal",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    original_discount_total = serializers.DecimalField(
+        source="discount_total",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    original_tax_total = serializers.DecimalField(
+        source="tax_total",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+    original_grand_total = serializers.DecimalField(
+        source="grand_total",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
+
+    subtotal = serializers.SerializerMethodField()
+    discount_total = serializers.SerializerMethodField()
+    tax_total = serializers.SerializerMethodField()
+    grand_total = serializers.SerializerMethodField()
+
+    def get_subtotal(self, obj):
+        return obj.get_revised_totals()["subtotal"]
+
+    def get_discount_total(self, obj):
+        return obj.get_revised_totals()["discount_total"]
+
+    def get_tax_total(self, obj):
+        return obj.get_revised_totals()["tax_total"]
+
+    def get_grand_total(self, obj):
+        return obj.get_revised_totals()["grand_total"]
     items = EstimateItemSerializer(many=True, read_only=True)
     complaints = EstimateComplaintSerializer(many=True, read_only=True)
     advised_items = EstimateAdvisedItemSerializer(many=True, read_only=True)
@@ -1842,6 +1930,10 @@ class PublicEstimateSerializer(serializers.ModelSerializer):
             "status",
             "valid_until",
             "terms_text",
+            "original_subtotal",
+            "original_discount_total",
+            "original_tax_total",
+            "original_grand_total",
             "subtotal",
             "discount_total",
             "tax_total",
@@ -1855,6 +1947,202 @@ class PublicEstimateSerializer(serializers.ModelSerializer):
             "customer_decision_recorded_at",
         ]
 
+        read_only_fields = fields
+
+class FinalBillItemSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = FinalBillItem
+        fields = [
+            "id",
+            "item_type",
+            "description",
+            "quantity",
+            "unit_price",
+            "discount_amount",
+            "tax_percentage",
+            "tax_amount",
+            "line_total",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class FinalBillSerializer(serializers.ModelSerializer):
+
+    items = FinalBillItemSerializer(
+        many=True,
+        read_only=True,
+    )
+
+    job_card_number = serializers.CharField(
+        source="job_card.job_card_number",
+        read_only=True,
+    )
+
+    estimate_number = serializers.CharField(
+        source="estimate.estimate_number",
+        read_only=True,
+    )
+
+    customer_name = serializers.CharField(
+        source="job_card.customer.name",
+        read_only=True,
+    )
+
+    customer_phone = serializers.CharField(
+        source="job_card.customer.phone",
+        read_only=True,
+    )
+
+    customer_whatsapp = serializers.CharField(
+        source="job_card.customer.whatsapp_number",
+        read_only=True,
+    )
+
+    vehicle_registration = serializers.CharField(
+        source="job_card.vehicle.registration_number",
+        read_only=True,
+    )
+
+    vehicle_make = serializers.CharField(
+        source="job_card.vehicle.vehicle_model.make.name",
+        read_only=True,
+    )
+
+    vehicle_model = serializers.CharField(
+        source="job_card.vehicle.vehicle_model.name",
+        read_only=True,
+    )
+
+    created_by_username = serializers.CharField(
+        source="created_by.username",
+        read_only=True,
+    )
+
+    class Meta:
+        model = FinalBill
+        fields = [
+            "id",
+            "bill_number",
+            "job_card",
+            "job_card_number",
+            "estimate",
+            "estimate_number",
+            "customer_name",
+            "customer_phone",
+            "customer_whatsapp",
+            "vehicle_registration",
+            "vehicle_make",
+            "vehicle_model",
+            "public_token",
+            "status",
+            "subtotal",
+            "discount_total",
+            "tax_total",
+            "grand_total",
+            "terms_text",
+            "pdf_file",
+            "created_by",
+            "created_by_username",
+            "sent_at",
+            "created_at",
+            "updated_at",
+            "items",
+        ]
+        read_only_fields = fields
+
+
+class PublicFinalBillSerializer(serializers.ModelSerializer):
+
+    items = FinalBillItemSerializer(
+        many=True,
+        read_only=True,
+    )
+
+    job_card_number = serializers.CharField(
+        source="job_card.job_card_number",
+        read_only=True,
+    )
+
+    odometer_reading = serializers.IntegerField(
+        source="job_card.odometer_reading",
+        read_only=True,
+    )
+
+    customer_name = serializers.CharField(
+        source="job_card.customer.name",
+        read_only=True,
+    )
+
+    vehicle_registration = serializers.CharField(
+        source="job_card.vehicle.registration_number",
+        read_only=True,
+    )
+
+    vehicle_make = serializers.CharField(
+        source="job_card.vehicle.vehicle_model.make.name",
+        read_only=True,
+    )
+
+    vehicle_model = serializers.CharField(
+        source="job_card.vehicle.vehicle_model.name",
+        read_only=True,
+    )
+
+    workshop = serializers.SerializerMethodField()
+
+    def get_workshop(self, obj):
+        ws = WorkshopSettings.objects.first()
+
+        if not ws:
+            return {
+                "workshop_name": "ServiceBay Workshop",
+            }
+
+        request = self.context.get("request")
+        logo_url = None
+
+        if ws.logo and request:
+            try:
+                logo_url = request.build_absolute_uri(
+                    ws.logo.url
+                )
+            except Exception:
+                logo_url = None
+
+        return {
+            "workshop_name": ws.workshop_name,
+            "phone": ws.phone,
+            "email": ws.email,
+            "address": ws.address,
+            "gstin": ws.gstin,
+            "primary_colour": ws.primary_colour,
+            "logo": logo_url,
+        }
+
+    class Meta:
+        model = FinalBill
+        fields = [
+            "bill_number",
+            "job_card_number",
+            "odometer_reading",
+            "customer_name",
+            "vehicle_registration",
+            "vehicle_make",
+            "vehicle_model",
+            "workshop",
+            "status",
+            "subtotal",
+            "discount_total",
+            "tax_total",
+            "grand_total",
+            "terms_text",
+            "pdf_file",
+            "sent_at",
+            "created_at",
+            "items",
+        ]
         read_only_fields = fields
 
 

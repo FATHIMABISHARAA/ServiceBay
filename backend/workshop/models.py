@@ -1,5 +1,5 @@
 from django.db import models
-
+from decimal import Decimal
 # Create your models here.
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.conf import settings
@@ -153,6 +153,14 @@ class AuditLog(models.Model):
         CATALOG_UPDATED = "CATALOG_UPDATED", "Catalog Updated"
         ESTIMATE_GENERATED = "ESTIMATE_GENERATED", "Estimate Generated"
         ESTIMATE_DECIDED = "ESTIMATE_DECIDED", "Estimate Decided"
+        FINAL_BILL_GENERATED = (
+            "FINAL_BILL_GENERATED",
+            "Final Bill Generated",
+        )
+        FINAL_BILL_SENT = (
+            "FINAL_BILL_SENT",
+            "Final Bill Sent",
+        )
         CALLBACK_REQUESTED = "CALLBACK_REQUESTED", "Callback Requested"
 
         TECHNICIAN_WORK_SUBMITTED = (
@@ -2392,6 +2400,34 @@ class Estimate(models.Model):
         )
 
 
+    def get_revised_totals(self):
+        """
+        Calculate estimate totals excluding customer-declined items.
+        Original estimate financial fields remain unchanged.
+        """
+        totals = {
+            "subtotal": Decimal("0.00"),
+            "discount_total": Decimal("0.00"),
+            "tax_total": Decimal("0.00"),
+            "grand_total": Decimal("0.00"),
+        }
+
+        for item in self.items.all():
+            is_declined = any(
+                decision.decision == "DECLINED"
+                for decision in item.decision_logs.all()
+            )
+
+            if is_declined:
+                continue
+
+            totals["subtotal"] += item.quantity * item.unit_price
+            totals["discount_total"] += item.discount_amount
+            totals["tax_total"] += item.tax_amount
+            totals["grand_total"] += item.line_total
+
+        return totals
+
     def __str__(self):
         return self.estimate_number
 
@@ -2693,3 +2729,239 @@ class EstimateCallbackRequest(models.Model):
 
     def __str__(self):
         return f"Callback for {self.estimate.estimate_number}"
+
+
+
+class FinalBill(models.Model):
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        SENT = "SENT", "Sent to Customer"
+
+    bill_number = models.CharField(
+        max_length=40,
+        unique=True,
+    )
+
+    job_card = models.OneToOneField(
+        JobCard,
+        on_delete=models.PROTECT,
+        related_name="final_bill",
+    )
+
+    estimate = models.ForeignKey(
+        Estimate,
+        on_delete=models.PROTECT,
+        related_name="final_bills",
+    )
+
+    public_token = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.DRAFT,
+    )
+
+    subtotal = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    discount_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    tax_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    grand_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    terms_text = models.TextField(blank=True, default="")
+
+    pdf_file = models.FileField(
+        upload_to="final-bills/pdfs/",
+        null=True,
+        blank=True,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_final_bills",
+    )
+
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            existing = type(self).objects.get(pk=self.pk)
+
+            protected_fields = [
+                "bill_number",
+                "job_card_id",
+                "estimate_id",
+                "public_token",
+                "subtotal",
+                "discount_total",
+                "tax_total",
+                "grand_total",
+                "created_by_id",
+                "created_at",
+            ]
+
+            for field in protected_fields:
+                if getattr(existing, field) != getattr(self, field):
+                    raise ValidationError(
+                        f"Final bill field '{field}' cannot be modified."
+                    )
+
+            allowed_transitions = {
+                self.Status.DRAFT: [self.Status.SENT],
+                self.Status.SENT: [],
+            }
+
+            if (
+                existing.status != self.status
+                and self.status not in allowed_transitions[existing.status]
+            ):
+                raise ValidationError(
+                    "Invalid final bill status transition."
+                )
+
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Final bills cannot be deleted."
+        )
+
+    def __str__(self):
+        return self.bill_number
+
+
+class FinalBillItem(models.Model):
+
+    class ItemType(models.TextChoices):
+        WORK = "WORK", "Work"
+        PART = "PART", "Part"
+
+    final_bill = models.ForeignKey(
+        FinalBill,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+
+    estimate_item = models.ForeignKey(
+        EstimateItem,
+        on_delete=models.PROTECT,
+        related_name="final_bill_items",
+    )
+
+    job_work_item = models.ForeignKey(
+        JobWorkItem,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="final_bill_items",
+    )
+
+    job_part_item = models.ForeignKey(
+        JobPartItem,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="final_bill_items",
+    )
+
+    item_type = models.CharField(
+        max_length=10,
+        choices=ItemType.choices,
+    )
+
+    description = models.CharField(max_length=255)
+
+    quantity = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+    )
+
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+    )
+
+    discount_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+    )
+
+    tax_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+    )
+
+    tax_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+    )
+
+    line_total = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["final_bill", "estimate_item"],
+                name="unique_estimate_item_per_final_bill",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            raise ValidationError(
+                "Final bill items cannot be modified."
+            )
+
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Final bill items cannot be deleted."
+        )
+
+    def __str__(self):
+        return (
+            f"{self.final_bill.bill_number} - "
+            f"{self.description}"
+        )

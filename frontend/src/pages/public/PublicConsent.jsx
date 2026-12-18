@@ -29,7 +29,6 @@ export default function PublicConsent() {
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  const [success, setSuccess] = useState(null)
 
   useEffect(() => {
     const fetchConsentRequest = async () => {
@@ -58,6 +57,15 @@ export default function PublicConsent() {
     fetchConsentRequest()
   }, [token])
 
+  const items = data?.items || []
+
+  const pendingItems = items.filter(
+    (item) => item.consent_status === 'PENDING'
+  )
+
+  const isCompleted =
+    data?.consent_request?.status === 'COMPLETED'
+
   const toggleItem = (itemId) => {
     setSelectedIds((previous) =>
       previous.includes(itemId)
@@ -66,12 +74,16 @@ export default function PublicConsent() {
     )
   }
 
-  const selectedTotal = (data?.pending_items || [])
+  const selectedTotal = pendingItems
     .filter((item) => selectedIds.includes(item.id))
-    .reduce((total, item) => total + Number(item.line_total || 0), 0)
+    .reduce(
+      (total, item) => total + Number(item.line_total || 0),
+      0
+    )
 
   const revisedTotal =
-    Number(data?.totals?.current_approved_total || 0) + selectedTotal
+    Number(data?.totals?.current_approved_total || 0) +
+    selectedTotal
 
   const handleSubmit = async (event) => {
     event.preventDefault()
@@ -81,9 +93,11 @@ export default function PublicConsent() {
       return
     }
 
-    if (!window.confirm(
-      'Are you sure you want to submit your consent decisions? Selected items will be approved and unselected items will be declined.'
-    )) {
+    if (
+      !window.confirm(
+        'Are you sure you want to submit your consent decisions? Selected items will be approved and unselected items will be declined.'
+      )
+    ) {
       return
     }
 
@@ -113,7 +127,19 @@ export default function PublicConsent() {
         )
       }
 
-      setSuccess(result)
+      // Reload the same link to display saved decisions.
+      const refreshResponse = await fetch(`${API_URL}${token}/`)
+      const refreshedData = await refreshResponse.json().catch(() => ({}))
+
+      if (!refreshResponse.ok) {
+        throw new Error(
+          refreshedData.detail ||
+          'Consent was submitted, but the page could not refresh.'
+        )
+      }
+
+      setData(refreshedData)
+      setSelectedIds([])
     } catch (err) {
       setError(err.message || 'Something went wrong.')
     } finally {
@@ -124,7 +150,9 @@ export default function PublicConsent() {
   if (loading) {
     return (
       <main className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
-        <p className="text-gray-600">Loading consent request...</p>
+        <p className="text-gray-600">
+          Loading consent request...
+        </p>
       </main>
     )
   }
@@ -136,61 +164,19 @@ export default function PublicConsent() {
           <h1 className="text-xl font-semibold text-gray-900">
             Consent Link Unavailable
           </h1>
-          <p className="mt-3 text-sm text-red-600">{error}</p>
-        </div>
-      </main>
-    )
-  }
-
-  if (success) {
-    return (
-      <main className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-lg rounded-xl border bg-white p-8 text-center shadow-sm">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-green-100 text-2xl text-green-700">
-            ✓
-          </div>
-
-          <h1 className="mt-4 text-2xl font-semibold text-gray-900">
-            Consent Submitted
-          </h1>
-
-          <p className="mt-3 text-gray-600">
-            {success.message}
-          </p>
-
-          <div className="mt-6 rounded-lg bg-gray-50 p-4 text-left text-sm">
-            <p>
-              <span className="font-medium">Consent round:</span>{' '}
-              {success.consent_round}
-            </p>
-            <p className="mt-2">
-              <span className="font-medium">Approved items:</span>{' '}
-              {success.approved_items}
-            </p>
-            <p className="mt-2">
-              <span className="font-medium">Declined items:</span>{' '}
-              {success.declined_items}
-            </p>
-            <p className="mt-2">
-              <span className="font-medium">Submitted:</span>{' '}
-              {formatDate(success.completed_at)}
-            </p>
-          </div>
-
-          <p className="mt-5 text-sm text-gray-500">
-            Thank you for confirming your decisions.
+          <p className="mt-3 text-sm text-red-600">
+            {error}
           </p>
         </div>
       </main>
     )
   }
-
-  const pendingItems = data?.pending_items || []
 
   return (
     <main className="min-h-screen bg-gray-50 px-4 py-8">
       <div className="mx-auto max-w-3xl space-y-6">
 
+        {/* Job and customer information */}
         <header className="rounded-xl border bg-white p-6 shadow-sm">
           <h1 className="text-2xl font-bold text-gray-900">
             Customer Consent
@@ -198,7 +184,9 @@ export default function PublicConsent() {
 
           <p className="mt-2 text-sm text-gray-600">
             Please review the additional work and parts listed below.
-            Select the items you approve.
+            {isCompleted
+              ? ' Your submitted decisions are displayed below.'
+              : ' Select the items you approve.'}
           </p>
 
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
@@ -240,22 +228,25 @@ export default function PublicConsent() {
           </p>
         </header>
 
+        {/* Vehicle photos */}
         {data?.photos?.length > 0 && (
           <section className="rounded-xl border bg-white p-6 shadow-sm">
             <h2 className="text-lg font-semibold text-gray-900">
               Vehicle Photos
             </h2>
 
-            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
-              {data.photos.map((photo, index) => (
-                <div key={`${photo.url}-${index}`}>
-                  <img
-                    src={photo.url}
-                    alt={photo.caption || photo.photo_type || 'Vehicle'}
-                    className="h-36 w-full rounded-lg border object-cover"
-                  />
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {data.photos.map((photo) => (
+                <div key={photo.id}>
+                  {photo.image && (
+                    <img
+                      src={photo.image}
+                      alt={photo.photo_type || 'Vehicle photo'}
+                      className="h-32 w-full rounded-lg border object-cover"
+                    />
+                  )}
                   <p className="mt-1 text-xs text-gray-500">
-                    {photo.caption || photo.photo_type}
+                    {photo.photo_type}
                   </p>
                 </div>
               ))}
@@ -263,10 +254,11 @@ export default function PublicConsent() {
           </section>
         )}
 
+        {/* All work and parts with saved decisions */}
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold text-gray-900">
-              Pending Work & Parts
+              Work & Parts
             </h2>
 
             <span className="rounded-full bg-yellow-100 px-3 py-1 text-xs font-medium text-yellow-800">
@@ -275,58 +267,90 @@ export default function PublicConsent() {
           </div>
 
           <p className="mt-2 text-sm text-gray-500">
-            Tick each item you approve. Unticked items will be declined.
+            {isCompleted
+              ? 'Your decisions have been saved. This page is read-only.'
+              : 'Select the items you approve. Unticked pending items will be declined.'}
           </p>
 
           <div className="mt-5 space-y-3">
-            {pendingItems.map((item) => (
-              <label
-                key={item.id}
-                className={`flex cursor-pointer gap-3 rounded-lg border p-4 transition ${
-                  selectedIds.includes(item.id)
-                    ? 'border-blue-500 bg-blue-50'
-                    : 'border-gray-200 hover:bg-gray-50'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedIds.includes(item.id)}
-                  onChange={() => toggleItem(item.id)}
-                  className="mt-1 h-4 w-4"
-                />
+            {items.map((item) => {
+              const isPending = item.consent_status === 'PENDING'
+              const isApproved = item.consent_status === 'APPROVED'
 
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-gray-900">
-                      {item.description}
-                    </span>
+              return (
+                <div
+                  key={item.id}
+                  className={`flex gap-3 rounded-lg border p-4 ${
+                    isApproved
+                      ? 'border-green-200 bg-green-50'
+                      : isPending
+                        ? 'border-gray-200'
+                        : 'border-red-200 bg-red-50'
+                  }`}
+                >
+                  {isPending && (
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(item.id)}
+                      onChange={() => toggleItem(item.id)}
+                      className="mt-1 h-4 w-4"
+                    />
+                  )}
 
-                    <span className="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-600">
-                      {item.item_type === 'WORK' ? 'Work' : 'Part'}
-                    </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-gray-900">
+                        {item.description}
+                      </span>
+
+                      <span className="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-600">
+                        {item.item_type === 'WORK' ? 'Work' : 'Part'}
+                      </span>
+
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                          isApproved
+                            ? 'bg-green-100 text-green-800'
+                            : isPending
+                              ? 'bg-yellow-100 text-yellow-800'
+                              : 'bg-red-100 text-red-800'
+                        }`}
+                      >
+                        {isApproved
+                          ? 'ACCEPTED'
+                          : isPending
+                            ? 'PENDING'
+                            : 'DECLINED'}
+                      </span>
+                    </div>
+
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-gray-500 sm:grid-cols-3">
+                      <p>Quantity: {item.quantity}</p>
+                      <p>
+                        Unit price: {formatCurrency(item.unit_price)}
+                      </p>
+                      <p>
+                        Discount: {formatCurrency(item.discount_amount)}
+                      </p>
+                    </div>
+
+                    <p className="mt-2 font-semibold text-gray-900">
+                      {formatCurrency(item.line_total)}
+                    </p>
                   </div>
-
-                  <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-gray-500 sm:grid-cols-3">
-                    <p>Quantity: {item.quantity}</p>
-                    <p>Unit price: {formatCurrency(item.unit_price)}</p>
-                    <p>Discount: {formatCurrency(item.discount_amount)}</p>
-                  </div>
-
-                  <p className="mt-2 font-semibold text-gray-900">
-                    {formatCurrency(item.line_total)}
-                  </p>
                 </div>
-              </label>
-            ))}
+              )
+            })}
           </div>
 
-          {pendingItems.length === 0 && (
+          {items.length === 0 && (
             <p className="mt-4 text-sm text-gray-500">
-              No pending items are available in this request.
+              No items are available in this request.
             </p>
           )}
         </section>
 
+        {/* Estimate summary */}
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <h2 className="text-lg font-semibold text-gray-900">
             Estimate Summary
@@ -360,70 +384,92 @@ export default function PublicConsent() {
               </span>
             </div>
 
-            <div className="border-t pt-3">
-              <div className="flex justify-between gap-4">
-                <span className="font-semibold text-gray-900">
-                  Total based on your selections
-                </span>
-                <span className="text-lg font-bold text-blue-700">
-                  {formatCurrency(revisedTotal)}
-                </span>
+            {!isCompleted && (
+              <div className="border-t pt-3">
+                <div className="flex justify-between gap-4">
+                  <span className="font-semibold text-gray-900">
+                    Total based on your selections
+                  </span>
+                  <span className="text-lg font-bold text-blue-700">
+                    {formatCurrency(revisedTotal)}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </section>
 
-        <form
-          onSubmit={handleSubmit}
-          className="rounded-xl border bg-white p-6 shadow-sm"
-        >
-          <h2 className="text-lg font-semibold text-gray-900">
-            Submit Your Decision
-          </h2>
-
-          <div className="mt-4">
-            <label
-              htmlFor="customerName"
-              className="mb-2 block text-sm font-medium text-gray-700"
-            >
-              Your name
-            </label>
-
-            <input
-              id="customerName"
-              type="text"
-              maxLength={150}
-              required
-              value={customerName}
-              onChange={(event) => setCustomerName(event.target.value)}
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-              placeholder="Enter your name"
-            />
-          </div>
-
-          <p className="mt-4 text-sm text-gray-500">
-            Approved: {selectedIds.length} item(s).
-            {' '}Declined: {pendingItems.length - selectedIds.length} item(s).
-          </p>
-
-          {error && (
-            <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
-              {error}
-            </p>
-          )}
-
-          <button
-            type="submit"
-            disabled={submitting || pendingItems.length === 0}
-            className="mt-5 w-full rounded-lg bg-blue-600 px-4 py-3 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+        {/* Submit form: only pending requests */}
+        {!isCompleted && pendingItems.length > 0 && (
+          <form
+            onSubmit={handleSubmit}
+            className="rounded-xl border bg-white p-6 shadow-sm"
           >
-            {submitting ? 'Submitting...' : 'Submit Consent'}
-          </button>
+            <h2 className="text-lg font-semibold text-gray-900">
+              Submit Your Decision
+            </h2>
 
-          <p className="mt-3 text-center text-xs text-gray-500">
-            Please review your selections carefully before submitting.
-          </p>
-        </form>
+            <div className="mt-4">
+              <label
+                htmlFor="customerName"
+                className="mb-2 block text-sm font-medium text-gray-700"
+              >
+                Your name
+              </label>
+
+              <input
+                id="customerName"
+                type="text"
+                maxLength={150}
+                required
+                value={customerName}
+                onChange={(event) => setCustomerName(event.target.value)}
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                placeholder="Enter your name"
+              />
+            </div>
+
+            <p className="mt-4 text-sm text-gray-500">
+              Approved: {selectedIds.length} item(s).
+              {' '}Declined: {pendingItems.length - selectedIds.length} item(s).
+            </p>
+
+            {error && (
+              <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                {error}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting || pendingItems.length === 0}
+              className="mt-5 w-full rounded-lg bg-blue-600 px-4 py-3 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {submitting ? 'Submitting...' : 'Submit Consent'}
+            </button>
+
+            <p className="mt-3 text-center text-xs text-gray-500">
+              Please review your selections carefully before submitting.
+            </p>
+          </form>
+        )}
+
+        {/* Completed request: read-only confirmation */}
+        {isCompleted && (
+          <section className="rounded-xl border bg-white p-6 text-center shadow-sm">
+            <div className="text-lg font-semibold text-green-700">
+              Consent Submitted Successfully
+            </div>
+
+            <p className="mt-2 text-sm text-gray-600">
+              Your decisions are saved. You can reopen this link anytime to review them.
+            </p>
+
+            <p className="mt-2 text-xs text-gray-500">
+              Submitted: {formatDate(data?.consent_request?.completed_at)}
+            </p>
+          </section>
+        )}
 
       </div>
     </main>

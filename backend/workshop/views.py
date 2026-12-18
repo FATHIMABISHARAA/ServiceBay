@@ -63,6 +63,9 @@ from .models import (
     EstimateItemDecisionLog,
     ConsentRequest,
     ConsentRequestItem,
+    FinalBill,
+    FinalBillItem,
+    FinancialYearSequence,
 
 )
 from .serializers import (
@@ -88,6 +91,8 @@ from .serializers import (
     ConsentDecisionSerializer,
     EstimateSerializer,
     PublicEstimateSerializer,
+    FinalBillSerializer,
+    PublicFinalBillSerializer,
     TechnicianJobCardSerializer,
     TechnicianFindingSerializer,
 )
@@ -2799,19 +2804,20 @@ class PublicConsentRequestDetailView(APIView):
         )
 
         return taxable_amount + tax_amount
-
     def get(self, request, token):
         consent_request = get_object_or_404(
             ConsentRequest.objects.select_related(
                 "job_card__customer",
                 "job_card__vehicle__vehicle_model__make",
             ).prefetch_related(
-                "items",
+                "items__work_item",
+                "items__part_item",
                 "job_card__photos",
             ),
             token=token,
         )
 
+        # Expire only requests that are still pending.
         if consent_request.status == ConsentRequest.Status.PENDING:
             if (
                 consent_request.expires_at
@@ -2825,9 +2831,13 @@ class PublicConsentRequestDetailView(APIView):
                     status=status.HTTP_410_GONE,
                 )
 
-        if consent_request.status != ConsentRequest.Status.PENDING:
+        # Completed requests remain available in read-only mode.
+        if consent_request.status not in [
+            ConsentRequest.Status.PENDING,
+            ConsentRequest.Status.COMPLETED,
+        ]:
             return Response(
-                {"detail": "This consent request is no longer active."},
+                {"detail": "This consent request is no longer available."},
                 status=status.HTTP_410_GONE,
             )
 
@@ -2836,8 +2846,6 @@ class PublicConsentRequestDetailView(APIView):
         vehicle = job_card.vehicle
         vehicle_model = vehicle.vehicle_model
 
-        # Calculate the current approved total using the
-        # same calculation as EstimateGenerateView.
         approved_total = Decimal("0.00")
 
         approved_work_items = (
@@ -2871,11 +2879,17 @@ class PublicConsentRequestDetailView(APIView):
                 item.tax_percentage,
             )
 
-        # Return only pending items saved in this request.
+        # Return every snapshot with its current saved decision.
+        all_items = []
         pending_items = []
         pending_total = Decimal("0.00")
 
         for snapshot in consent_request.items.all():
+            if snapshot.item_type == ConsentRequestItem.ItemType.WORK:
+                consent_status = snapshot.work_item.consent_status
+            else:
+                consent_status = snapshot.part_item.consent_status
+
             line_total = self.calculate_line_total(
                 snapshot.quantity,
                 snapshot.unit_price,
@@ -2883,9 +2897,7 @@ class PublicConsentRequestDetailView(APIView):
                 snapshot.tax_percentage,
             )
 
-            pending_total += line_total
-
-            pending_items.append({
+            item_data = {
                 "id": snapshot.id,
                 "item_type": snapshot.item_type,
                 "description": snapshot.description,
@@ -2894,11 +2906,17 @@ class PublicConsentRequestDetailView(APIView):
                 "discount_amount": str(snapshot.discount_amount),
                 "tax_percentage": str(snapshot.tax_percentage),
                 "line_total": str(line_total),
-            })
+                "consent_status": consent_status,
+            }
+
+            all_items.append(item_data)
+
+            if consent_status == "PENDING":
+                pending_items.append(item_data)
+                pending_total += line_total
 
         revised_total = approved_total + pending_total
 
-        # Include job photos when available.
         photos = []
 
         for photo in job_card.photos.all():
@@ -2921,6 +2939,7 @@ class PublicConsentRequestDetailView(APIView):
                 "round": consent_request.consent_round,
                 "status": consent_request.status,
                 "expires_at": consent_request.expires_at,
+                "completed_at": consent_request.completed_at,
             },
             "job_card": {
                 "job_card_number": job_card.job_card_number,
@@ -2935,6 +2954,7 @@ class PublicConsentRequestDetailView(APIView):
                 "segment": vehicle_model.vehicle_segment,
             },
             "photos": photos,
+            "items": all_items,
             "pending_items": pending_items,
             "totals": {
                 "current_approved_total": str(approved_total),
@@ -2942,6 +2962,7 @@ class PublicConsentRequestDetailView(APIView):
                 "revised_total_if_all_approved": str(revised_total),
             },
         })
+
 
     def post(self, request, token):
         customer_name = str(
@@ -3439,6 +3460,223 @@ class EstimateGenerateView(APIView):
         )
 
 
+class FinalBillGenerateView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def post(self, request, job_card_id):
+        with transaction.atomic():
+            job_card = get_object_or_404(
+                JobCard.objects.select_for_update(),
+                pk=job_card_id,
+            )
+
+            if FinalBill.objects.filter(job_card=job_card).exists():
+                raise ValidationError(
+                    "A final bill has already been generated for this job card."
+                )
+
+            estimate = (
+                Estimate.objects.select_for_update()
+                .filter(job_card=job_card)
+                .order_by("-version")
+                .first()
+            )
+
+            if not estimate:
+                raise ValidationError(
+                    "No estimate exists for this job card."
+                )
+
+            if estimate.status != Estimate.Status.APPROVED:
+                raise ValidationError(
+                    "The latest estimate must be fully decided and approved by the customer."
+                )
+
+            estimate_items = list(
+                EstimateItem.objects.filter(
+                    estimate=estimate,
+                )
+                .select_related(
+                    "job_work_item",
+                    "job_part_item",
+                )
+                .prefetch_related("decision_logs")
+                .order_by("created_at", "id")
+            )
+
+            if not estimate_items:
+                raise ValidationError(
+                    "The estimate contains no items."
+                )
+
+            approved_items = []
+            pending_items = []
+
+            for item in estimate_items:
+                decisions = list(item.decision_logs.all())
+
+                if len(decisions) != 1:
+                    pending_items.append(item.description)
+                    continue
+
+                decision = decisions[0].decision
+
+                if decision == EstimateItemDecisionLog.Decision.DECLINED:
+                    continue
+
+                if decision != EstimateItemDecisionLog.Decision.APPROVED:
+                    pending_items.append(item.description)
+                    continue
+
+                source_item = None
+
+                if item.item_type == EstimateItem.ItemType.WORK:
+                    source_item = item.job_work_item
+
+                elif item.item_type == EstimateItem.ItemType.PART:
+                    source_item = item.job_part_item
+
+                if source_item is None:
+                    raise ValidationError(
+                        f"Source record is missing for {item.description}."
+                    )
+
+                if source_item.job_card_id != job_card.id:
+                    raise ValidationError(
+                        f"Invalid job card reference for {item.description}."
+                    )
+
+                if (
+                    source_item.consent_status
+                    != "APPROVED"
+                ):
+                    raise ValidationError(
+                        f"Customer approval is missing for {item.description}."
+                    )
+
+                if (
+                    source_item.repair_status
+                    != "VERIFIED"
+                ):
+                    raise ValidationError(
+                        f"Repair verification is pending for {item.description}. "
+                        "All customer-approved work must be verified before generating the final bill."
+                    )
+
+                if (
+                    item.item_type == EstimateItem.ItemType.PART
+                    and not source_item.is_selected
+                ):
+                    raise ValidationError(
+                        f"The approved part {item.description} is no longer selected."
+                    )
+
+                approved_items.append((item, source_item))
+
+            if pending_items:
+                raise ValidationError({
+                    "message": "Some estimate items do not have exactly one customer decision.",
+                    "items": pending_items,
+                })
+
+            if not approved_items:
+                raise ValidationError(
+                    "There are no customer-approved items to include in the final bill."
+                )
+
+            subtotal = Decimal("0.00")
+            discount_total = Decimal("0.00")
+            tax_total = Decimal("0.00")
+            grand_total = Decimal("0.00")
+
+            for item, source_item in approved_items:
+                subtotal += item.quantity * item.unit_price
+                discount_total += item.discount_amount
+                tax_total += item.tax_amount
+                grand_total += item.line_total
+
+            bill_number = FinancialYearSequence.next_number(
+                "FINAL_BILL",
+                "FB",
+            )
+
+            final_bill = FinalBill.objects.create(
+                bill_number=bill_number,
+                job_card=job_card,
+                estimate=estimate,
+                created_by=request.user,
+                subtotal=subtotal,
+                discount_total=discount_total,
+                tax_total=tax_total,
+                grand_total=grand_total,
+            )
+
+            FinalBillItem.objects.bulk_create([
+                FinalBillItem(
+                    final_bill=final_bill,
+                    estimate_item=item,
+                    job_work_item=(
+                        source_item
+                        if item.item_type == EstimateItem.ItemType.WORK
+                        else None
+                    ),
+                    job_part_item=(
+                        source_item
+                        if item.item_type == EstimateItem.ItemType.PART
+                        else None
+                    ),
+                    item_type=item.item_type,
+                    description=item.description,
+                    quantity=item.quantity,
+                    unit_price=item.unit_price,
+                    discount_amount=item.discount_amount,
+                    tax_percentage=item.tax_percentage,
+                    tax_amount=item.tax_amount,
+                    line_total=item.line_total,
+                )
+                for item, source_item in approved_items
+            ])
+
+            record_audit_log(
+                actor=request.user,
+                action="FINAL_BILL_GENERATED",
+                description=(
+                    f"Final bill {final_bill.bill_number} "
+                    f"was generated for job card "
+                    f"{job_card.job_card_number}."
+                ),
+                target_type="FinalBill",
+                target_id=final_bill.id,
+                metadata={
+                    "job_card_id": job_card.id,
+                    "estimate_id": estimate.id,
+                    "approved_item_count": len(approved_items),
+                    "subtotal": str(subtotal),
+                    "discount_total": str(discount_total),
+                    "tax_total": str(tax_total),
+                    "grand_total": str(grand_total),
+                },
+            )
+
+        return Response(
+            {
+                "message": "Final bill generated successfully.",
+                "id": final_bill.id,
+                "bill_number": final_bill.bill_number,
+                "job_card_id": job_card.id,
+                "estimate_id": estimate.id,
+                "status": final_bill.status,
+                "approved_item_count": len(approved_items),
+                "subtotal": str(final_bill.subtotal),
+                "discount_total": str(final_bill.discount_total),
+                "tax_total": str(final_bill.tax_total),
+                "grand_total": str(final_bill.grand_total),
+                "public_token": str(final_bill.public_token),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
 class EstimateListView(APIView):
     permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
 
@@ -3456,6 +3694,440 @@ class EstimateListView(APIView):
             serializer.data,
             status=status.HTTP_200_OK,
         )
+
+class FinalBillListView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def get(self, request):
+        final_bills = (
+            FinalBill.objects
+            .select_related(
+                "job_card__customer",
+                "job_card__vehicle__vehicle_model__make",
+                "estimate",
+                "created_by",
+            )
+            .prefetch_related("items")
+            .order_by("-created_at")
+        )
+
+        serializer = FinalBillSerializer(
+            final_bills,
+            many=True,
+            context={"request": request},
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK,
+        )
+
+class FinalBillSendView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def post(self, request, final_bill_id):
+        with transaction.atomic():
+            final_bill = get_object_or_404(
+                FinalBill.objects.select_for_update(),
+                pk=final_bill_id,
+            )
+
+            if final_bill.status != FinalBill.Status.DRAFT:
+                raise ValidationError(
+                    "Only draft final bills can be sent."
+                )
+
+            final_bill.status = FinalBill.Status.SENT
+            final_bill.sent_at = timezone.now()
+
+            final_bill.save(
+                update_fields=[
+                    "status",
+                    "sent_at",
+                    "updated_at",
+                ]
+            )
+
+            record_audit_log(
+                actor=request.user,
+                action="FINAL_BILL_SENT",
+                description=(
+                    f"Final bill {final_bill.bill_number} "
+                    "was sent to the customer."
+                ),
+                target_type="FinalBill",
+                target_id=final_bill.id,
+                metadata={
+                    "job_card_id": final_bill.job_card_id,
+                    "grand_total": str(final_bill.grand_total),
+                },
+            )
+
+        return Response(
+            {
+                "message": "Final bill marked as sent successfully.",
+                "final_bill": FinalBillSerializer(
+                    final_bill,
+                    context={"request": request},
+                ).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class FinalBillPDFView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
+
+    def get(self, request, final_bill_id):
+        final_bill = get_object_or_404(
+            FinalBill.objects.select_related(
+                "job_card__customer",
+                "job_card__vehicle__vehicle_model__make",
+                "estimate",
+            ).prefetch_related("items"),
+            pk=final_bill_id,
+        )
+
+        job_card = final_bill.job_card
+        customer = job_card.customer
+        vehicle = job_card.vehicle
+        vehicle_model = vehicle.vehicle_model
+        settings = WorkshopSettings.objects.first()
+
+        buffer = BytesIO()
+
+        document = SimpleDocTemplate(
+            buffer,
+            pagesize=A4,
+            rightMargin=18 * mm,
+            leftMargin=18 * mm,
+            topMargin=18 * mm,
+            bottomMargin=18 * mm,
+            title=f"Final Bill {final_bill.bill_number}",
+            author="ServiceBay",
+        )
+
+        styles = getSampleStyleSheet()
+
+        title_style = ParagraphStyle(
+            "FinalBillTitle",
+            parent=styles["Title"],
+            fontSize=19,
+            alignment=TA_CENTER,
+            textColor=colors.HexColor("#17365D"),
+            spaceAfter=8,
+        )
+
+        heading_style = ParagraphStyle(
+            "FinalBillHeading",
+            parent=styles["Heading2"],
+            fontSize=11,
+            textColor=colors.HexColor("#17365D"),
+            spaceBefore=12,
+            spaceAfter=6,
+        )
+
+        normal_style = ParagraphStyle(
+            "FinalBillNormal",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=12,
+        )
+
+        small_style = ParagraphStyle(
+            "FinalBillSmall",
+            parent=normal_style,
+            fontSize=7,
+            leading=9,
+        )
+
+        def safe_text(value):
+            return escape(str(value or ""))
+
+        def money(value):
+            return f"Rs. {Decimal(str(value or 0)):,.2f}"
+
+        story = []
+
+        workshop_name = (
+            settings.workshop_name
+            if settings
+            else "ServiceBay Workshop"
+        )
+
+        story.append(
+            Paragraph(safe_text(workshop_name), title_style)
+        )
+
+        if settings:
+            if settings.address:
+                story.append(
+                    Paragraph(
+                        safe_text(settings.address),
+                        normal_style,
+                    )
+                )
+
+            contact_parts = []
+
+            if settings.phone:
+                contact_parts.append(
+                    f"Phone: {safe_text(settings.phone)}"
+                )
+
+            if settings.email:
+                contact_parts.append(
+                    f"Email: {safe_text(settings.email)}"
+                )
+
+            if settings.gstin:
+                contact_parts.append(
+                    f"GSTIN: {safe_text(settings.gstin)}"
+                )
+
+            if contact_parts:
+                story.append(
+                    Paragraph(
+                        " | ".join(contact_parts),
+                        normal_style,
+                    )
+                )
+
+        story.append(Spacer(1, 12))
+
+        story.append(
+            Paragraph("FINAL BILL", title_style)
+        )
+
+        bill_details = [
+            ["Bill Number", safe_text(final_bill.bill_number)],
+            ["Estimate Number", safe_text(final_bill.estimate.estimate_number)],
+            ["Job Card", safe_text(job_card.job_card_number)],
+            [
+                "Bill Date",
+                final_bill.created_at.strftime("%d %b %Y, %I:%M %p"),
+            ],
+            ["Status", safe_text(final_bill.get_status_display())],
+        ]
+
+        if final_bill.sent_at:
+            bill_details.append([
+                "Sent Date",
+                final_bill.sent_at.strftime("%d %b %Y, %I:%M %p"),
+            ])
+
+        details_table = Table(
+            bill_details,
+            colWidths=[38 * mm, 130 * mm],
+        )
+
+        details_table.setStyle(
+            TableStyle([
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#EAF0F6")),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ])
+        )
+
+        story.append(details_table)
+
+        story.append(
+            Paragraph("CUSTOMER DETAILS", heading_style)
+        )
+
+        customer_details = [
+            ["Name", safe_text(customer.name)],
+            ["Phone", safe_text(customer.phone)],
+            ["Email", safe_text(customer.email)],
+            ["Address", safe_text(customer.address)],
+        ]
+
+        customer_table = Table(
+            customer_details,
+            colWidths=[38 * mm, 130 * mm],
+        )
+
+        customer_table.setStyle(
+            TableStyle([
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ])
+        )
+
+        story.append(customer_table)
+
+        story.append(
+            Paragraph("VEHICLE DETAILS", heading_style)
+        )
+
+        vehicle_details = [
+            ["Registration Number", safe_text(vehicle.registration_number)],
+            [
+                "Make / Model",
+                safe_text(
+                    f"{vehicle_model.make.name} / {vehicle_model.name}"
+                ),
+            ],
+            [
+                "Odometer Reading",
+                f"{job_card.odometer_reading:,} km",
+            ],
+        ]
+
+        vehicle_table = Table(
+            vehicle_details,
+            colWidths=[38 * mm, 130 * mm],
+        )
+
+        vehicle_table.setStyle(
+            TableStyle([
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ])
+        )
+
+        story.append(vehicle_table)
+
+        story.append(
+            Paragraph("APPROVED SERVICES AND PARTS", heading_style)
+        )
+
+        item_data = [[
+            "#",
+            "Type",
+            "Description",
+            "Qty",
+            "Unit Price",
+            "Discount",
+            "Tax",
+            "Line Total",
+        ]]
+
+        for index, item in enumerate(final_bill.items.all(), start=1):
+            item_data.append([
+                str(index),
+                safe_text(item.get_item_type_display()),
+                Paragraph(safe_text(item.description), small_style),
+                str(item.quantity),
+                money(item.unit_price),
+                money(item.discount_amount),
+                money(item.tax_amount),
+                money(item.line_total),
+            ])
+
+        items_table = Table(
+            item_data,
+            colWidths=[
+                7 * mm,
+                15 * mm,
+                43 * mm,
+                12 * mm,
+                23 * mm,
+                22 * mm,
+                21 * mm,
+                25 * mm,
+            ],
+            repeatRows=1,
+        )
+
+        items_table.setStyle(
+            TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17365D")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 7),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("ALIGN", (3, 1), (-1, -1), "RIGHT"),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ])
+        )
+
+        story.append(items_table)
+
+        story.append(Spacer(1, 12))
+
+        totals_data = [
+            ["Subtotal", money(final_bill.subtotal)],
+            ["Discount", money(final_bill.discount_total)],
+            ["Tax", money(final_bill.tax_total)],
+            ["Grand Total", money(final_bill.grand_total)],
+        ]
+
+        totals_table = Table(
+            totals_data,
+            colWidths=[38 * mm, 45 * mm],
+            hAlign="RIGHT",
+        )
+
+        totals_table.setStyle(
+            TableStyle([
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 9),
+                ("FONTNAME", (0, 3), (-1, 3), "Helvetica-Bold"),
+                ("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#EAF0F6")),
+                ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+                ("LINEABOVE", (0, 3), (-1, 3), 1, colors.HexColor("#17365D")),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ])
+        )
+
+        story.append(totals_table)
+
+        if final_bill.terms_text:
+            story.append(
+                Paragraph("TERMS AND CONDITIONS", heading_style)
+            )
+            story.append(
+                Paragraph(
+                    safe_text(final_bill.terms_text).replace("\n", "<br/>"),
+                    small_style,
+                )
+            )
+
+        story.append(Spacer(1, 20))
+
+        story.append(
+            Paragraph(
+                "This final bill contains only customer-approved items "
+                "that have been verified by the workshop advisor.",
+                small_style,
+            )
+        )
+
+        document.build(story)
+
+        buffer.seek(0)
+
+        filename = (
+            f"{final_bill.bill_number.replace('/', '-')}.pdf"
+        )
+
+        return FileResponse(
+            buffer,
+            as_attachment=True,
+            filename=filename,
+            content_type="application/pdf",
+        )
+
 
 class EstimateSendView(APIView):
     permission_classes = [IsAuthenticated, IsAdminOrAdvisor]
@@ -3491,7 +4163,7 @@ class EstimatePDFView(APIView):
                 "job_card__customer",
                 "job_card__vehicle__vehicle_model__make",
             ).prefetch_related(
-                "items",
+                "items__decision_logs",
                 "complaints",
             ),
             pk=estimate_id,
@@ -3751,9 +4423,9 @@ class EstimatePDFView(APIView):
                 Paragraph("No complaint records available.", normal_style)
             )
 
-        # Approved estimate item snapshots
+        # Estimate item snapshots with customer decisions
         story.append(
-            Paragraph("APPROVED SERVICES AND PARTS", heading_style)
+            Paragraph("ESTIMATE SERVICES AND PARTS", heading_style)
         )
 
         item_data = [[
@@ -3763,10 +4435,18 @@ class EstimatePDFView(APIView):
             "Qty",
             "Unit Price",
             "Tax %",
+            "Decision",
             "Line Total",
         ]]
 
         for index, item in enumerate(estimate.items.all(), start=1):
+            decisions = list(item.decision_logs.all())
+
+            decision_label = (
+                decisions[-1].get_decision_display()
+                if decisions
+                else "Pending"
+            )
             item_data.append([
                 str(index),
                 safe_text(item.get_item_type_display()),
@@ -3774,19 +4454,21 @@ class EstimatePDFView(APIView):
                 str(item.quantity),
                 money(item.unit_price),
                 f"{item.tax_percentage}%",
+                safe_text(decision_label),
                 money(item.line_total),
             ])
 
         items_table = Table(
             item_data,
             colWidths=[
-                8 * mm,
-                18 * mm,
-                57 * mm,
-                15 * mm,
-                25 * mm,
-                17 * mm,
-                28 * mm,
+                7 * mm,
+                16 * mm,
+                48 * mm,
+                12 * mm,
+                23 * mm,
+                14 * mm,
+                22 * mm,
+                26 * mm,
             ],
             repeatRows=1,
         )
@@ -3807,7 +4489,6 @@ class EstimatePDFView(APIView):
         )
 
         story.append(items_table)
-
         # Advised work not included in the estimate
         story.append(
             Paragraph("ADVISED / NOT APPROVED WORK", heading_style)
@@ -3879,19 +4560,22 @@ class EstimatePDFView(APIView):
             )
         
 
-        # Estimate totals
+        # Revised estimate totals
         story.append(Spacer(1, 12))
 
+        revised_totals = estimate.get_revised_totals()
+
         totals_data = [
-            ["Subtotal", money(estimate.subtotal)],
-            ["Discount", money(estimate.discount_total)],
-            ["Tax", money(estimate.tax_total)],
-            ["Grand Total", money(estimate.grand_total)],
+            ["Original Grand Total", money(estimate.grand_total)],
+            ["Revised Subtotal", money(revised_totals["subtotal"])],
+            ["Discount", money(revised_totals["discount_total"])],
+            ["Tax", money(revised_totals["tax_total"])],
+            ["Revised Grand Total", money(revised_totals["grand_total"])],
         ]
 
         totals_table = Table(
             totals_data,
-            colWidths=[38 * mm, 45 * mm],
+            colWidths=[48 * mm, 45 * mm],
             hAlign="RIGHT",
         )
 
@@ -3899,10 +4583,10 @@ class EstimatePDFView(APIView):
             TableStyle([
                 ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
                 ("FONTSIZE", (0, 0), (-1, -1), 9),
-                ("FONTNAME", (0, 3), (-1, 3), "Helvetica-Bold"),
-                ("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#EAF0F6")),
+                ("FONTNAME", (0, 4), (-1, 4), "Helvetica-Bold"),
+                ("BACKGROUND", (0, 4), (-1, 4), colors.HexColor("#EAF0F6")),
                 ("ALIGN", (1, 0), (1, -1), "RIGHT"),
-                ("LINEABOVE", (0, 3), (-1, 3), 1, colors.HexColor("#17365D")),
+                ("LINEABOVE", (0, 4), (-1, 4), 1, colors.HexColor("#17365D")),
                 ("TOPPADDING", (0, 0), (-1, -1), 6),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
             ])
@@ -3936,6 +4620,34 @@ class EstimatePDFView(APIView):
             content_type="application/pdf",
         )
 
+class PublicFinalBillDetailView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request, public_token):
+        final_bill = get_object_or_404(
+            FinalBill.objects.select_related(
+                "job_card__customer",
+                "job_card__vehicle__vehicle_model__make",
+                "estimate",
+            ).prefetch_related("items"),
+            public_token=public_token,
+        )
+
+        if final_bill.status != FinalBill.Status.SENT:
+            raise ValidationError(
+                "This final bill is not available for customer viewing."
+            )
+
+        serializer = PublicFinalBillSerializer(
+            final_bill,
+            context={"request": request},
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK,
+        )
 
 class PublicEstimateDetailView(APIView):
     authentication_classes = []

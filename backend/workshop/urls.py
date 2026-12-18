@@ -1,4 +1,4 @@
-from django.urls import path
+﻿from django.urls import path
 
 from .views import (
     WorkshopSettingsView,
@@ -53,7 +53,13 @@ from .views import (
 
     JobItemConsentView,
     EstimateGenerateView,
+    FinalBillGenerateView,
+    FinalBillListView,
+    FinalBillSendView,
+    FinalBillPDFView,
+    PublicFinalBillDetailView,
     PublicEstimateDetailView,
+
     EstimateSendView,
     EstimateListView,
     EstimatePDFView,
@@ -69,6 +75,7 @@ from .views import (
     TechnicianRepairStartView,
     TechnicianRepairSubmitView,
     AdvisorRepairReviewView,
+
 
 
 )
@@ -372,10 +379,36 @@ urlpatterns = [
         EstimateGenerateView.as_view(),
         name="generate-estimate",
         ),
+
+    path(
+        "job-cards/<int:job_card_id>/final-bill/",
+        FinalBillGenerateView.as_view(),
+        name="final-bill-generate",
+    ),
+    path(
+        "final-bills/",
+        FinalBillListView.as_view(),
+        name="final-bill-list",
+    ),
+    path(
+        "final-bills/<int:final_bill_id>/send/",
+        FinalBillSendView.as_view(),
+        name="final-bill-send",
+    ),
+    path(
+        "final-bills/<int:final_bill_id>/pdf/",
+        FinalBillPDFView.as_view(),
+        name="final-bill-pdf",
+    ),
     path(
         "public/estimates/<uuid:public_token>/",
         PublicEstimateDetailView.as_view(),
         name="public-estimate-detail",
+    ),
+    path(
+        "public/final-bills/<uuid:public_token>/",
+        PublicFinalBillDetailView.as_view(),
+        name="public-final-bill-detail",
     ),
     path(
         "estimates/<int:estimate_id>/send/",
